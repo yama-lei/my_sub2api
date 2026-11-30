@@ -122,4 +122,37 @@ describe('AccountQualitySettings', () => {
     expect(latest).toContain('gpt-5.6-luna 97.0%')
     expect(latest).toContain('admin.accounts.quality.verdicts.fail')
   })
+  it('writes dynamic load factor settings as ratios and omits defaults', async () => {
+    const wrapper = mountSettings()
+    await flushPromises()
+    await wrapper.get('[data-testid="dynamic-load-enabled"]').trigger('click')
+    await wrapper.get('[data-testid="dynamic-load-ttftBad"]').setValue('20000')
+    await wrapper.get('[data-testid="dynamic-load-stickyEscape"]').setValue('0')
+    await wrapper.get('[data-testid="dynamic-load-minRatio"]').setValue('25')
+
+    const exposed = wrapper.vm as unknown as Exposed
+    expect(exposed.isDirty()).toBe(true)
+    const target: Record<string, unknown> = {}
+    exposed.applyToExtra(target)
+    expect(target).toEqual({
+      dynamic_load_factor_enabled: true,
+      dynamic_load_factor_ttft_bad_ms: 20000,
+      dynamic_load_factor_sticky_escape_health: 0,
+      dynamic_load_factor_min_ratio: 0.25
+    })
+  })
+
+  it('reads stored dynamic load ratios and disabling keeps thresholds', async () => {
+    const stored = { dynamic_load_factor_enabled: true, dynamic_load_factor_min_ratio: 0.5 }
+    const wrapper = mountSettings(stored)
+    await flushPromises()
+    const exposed = wrapper.vm as unknown as Exposed
+    expect(exposed.isDirty()).toBe(false)
+    expect((wrapper.get('[data-testid="dynamic-load-minRatio"]').element as HTMLInputElement).value).toBe('50')
+
+    await wrapper.get('[data-testid="dynamic-load-enabled"]').trigger('click')
+    const target: Record<string, unknown> = { ...stored }
+    exposed.applyToExtra(target)
+    expect(target).toEqual({ dynamic_load_factor_min_ratio: 0.5 })
+  })
 })

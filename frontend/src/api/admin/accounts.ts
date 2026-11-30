@@ -1162,6 +1162,19 @@ export interface AccountQualityMetrics {
   p90_ttft_ms?: number | null
   avg_duration_ms?: number | null
   tps?: number | null
+  dynamic_load?: AccountDynamicLoadState | null
+}
+
+export interface AccountDynamicLoadState {
+  enabled: boolean
+  active: boolean
+  samples: number
+  ttft_ms?: number | null
+  error_rate: number
+  health: number
+  base_load_factor: number
+  effective_load_factor: number
+  last_sample_at?: number
 }
 
 export async function getBatchQualityMetrics(

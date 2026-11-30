@@ -1,0 +1,348 @@
+package service
+
+import (
+	"log/slog"
+	"math"
+	"sync"
+	"time"
+)
+
+// Dynamic load factor: scales an account's scheduling load factor by its recent
+// health (TTFT and failure rate) so a degrading upstream receives fewer new
+// sessions, and optionally sheds its sticky sessions, without manual edits.
+//
+// Configuration lives in account.Extra (all optional except the switch):
+//
+//	dynamic_load_factor_enabled             bool    master switch (default false)
+//	dynamic_load_factor_ttft_good_ms        number  TTFT at or below this is fully healthy (default 4000)
+//	dynamic_load_factor_ttft_bad_ms         number  TTFT at or above this is fully unhealthy (default 15000)
+//	dynamic_load_factor_error_rate_bad      number  failure rate (0-1) treated as fully unhealthy (default 0.3)
+//	dynamic_load_factor_min_ratio           number  floor of the load factor multiplier (default 0.2)
+//	dynamic_load_factor_sticky_escape_health number health below which sticky sessions move away; 0 disables (default 0.3)
+const (
+	AccountExtraDynamicLoadFactorEnabled      = "dynamic_load_factor_enabled"
+	AccountExtraDynamicLoadFactorTTFTGoodMs   = "dynamic_load_factor_ttft_good_ms"
+	AccountExtraDynamicLoadFactorTTFTBadMs    = "dynamic_load_factor_ttft_bad_ms"
+	AccountExtraDynamicLoadFactorErrorRateBad = "dynamic_load_factor_error_rate_bad"
+	AccountExtraDynamicLoadFactorMinRatio     = "dynamic_load_factor_min_ratio"
+	AccountExtraDynamicLoadFactorStickyEscape = "dynamic_load_factor_sticky_escape_health"
+
+	defaultDynamicLoadTTFTGoodMs   = 4000.0
+	defaultDynamicLoadTTFTBadMs    = 15000.0
+	defaultDynamicLoadErrorRateBad = 0.3
+	defaultDynamicLoadMinRatio     = 0.2
+	defaultDynamicLoadStickyEscape = 0.3
+
+	// dynamicLoadEWMAAlpha weights each new request result.
+	dynamicLoadEWMAAlpha = 0.15
+	// dynamicLoadMinSamples avoids reacting to a single slow request.
+	dynamicLoadMinSamples = 5
+	// dynamicLoadRecoveryTau is the time constant over which a quiet account's
+	// penalty decays back toward healthy, so a demoted account that receives
+	// little traffic still gets retried eventually.
+	dynamicLoadRecoveryTau = 10 * time.Minute
+)
+
+// DynamicLoadFactorConfig is the parsed per-account configuration.
+type DynamicLoadFactorConfig struct {
+	Enabled            bool
+	TTFTGoodMs         float64
+	TTFTBadMs          float64
+	ErrorRateBad       float64
+	MinRatio           float64
+	StickyEscapeHealth float64
+}
+
+// DynamicLoadFactorConfig reads the account's dynamic load factor settings,
+// filling defaults and clamping invalid values.
+func (a *Account) DynamicLoadFactorConfig() DynamicLoadFactorConfig {
+	cfg := DynamicLoadFactorConfig{
+		TTFTGoodMs:         defaultDynamicLoadTTFTGoodMs,
+		TTFTBadMs:          defaultDynamicLoadTTFTBadMs,
+		ErrorRateBad:       defaultDynamicLoadErrorRateBad,
+		MinRatio:           defaultDynamicLoadMinRatio,
+		StickyEscapeHealth: defaultDynamicLoadStickyEscape,
+	}
+	if a == nil || a.Extra == nil {
+		return cfg
+	}
+	cfg.Enabled = a.getExtraBool(AccountExtraDynamicLoadFactorEnabled)
+	readPositive := func(key string, target *float64) {
+		if v := a.getExtraFloat64(key); v > 0 {
+			*target = v
+		}
+	}
+	readPositive(AccountExtraDynamicLoadFactorTTFTGoodMs, &cfg.TTFTGoodMs)
+	readPositive(AccountExtraDynamicLoadFactorTTFTBadMs, &cfg.TTFTBadMs)
+	readPositive(AccountExtraDynamicLoadFactorErrorRateBad, &cfg.ErrorRateBad)
+	readPositive(AccountExtraDynamicLoadFactorMinRatio, &cfg.MinRatio)
+	// Sticky escape accepts an explicit 0 to disable it.
+	if raw, ok := a.Extra[AccountExtraDynamicLoadFactorStickyEscape]; ok {
+		cfg.StickyEscapeHealth = clamp01(parseExtraFloat64(raw))
+	}
+	if cfg.TTFTBadMs <= cfg.TTFTGoodMs {
+		cfg.TTFTBadMs = cfg.TTFTGoodMs * 2
+	}
+	cfg.ErrorRateBad = math.Min(cfg.ErrorRateBad, 1)
+	cfg.MinRatio = math.Min(cfg.MinRatio, 1)
+	return cfg
+}
+
+// SchedulingLoadFactor is the load factor used for load-aware scheduling: the
+// configured EffectiveLoadFactor, scaled down by recent health when the account
+// opts into the dynamic load factor.
+func (a *Account) SchedulingLoadFactor() int {
+	base := a.EffectiveLoadFactor()
+	if a == nil {
+		return base
+	}
+	cfg := a.DynamicLoadFactorConfig()
+	if !cfg.Enabled {
+		return base
+	}
+	state := accountLoadHealth.state(a.ID, cfg, time.Now())
+	effective := dynamicLoadFactorValue(base, cfg, state.Health)
+	accountLoadHealth.noteEffective(a.ID, base, effective, state)
+	return effective
+}
+
+func dynamicLoadFactorValue(base int, cfg DynamicLoadFactorConfig, health float64) int {
+	ratio := cfg.MinRatio + (1-cfg.MinRatio)*clamp01(health)
+	return max(1, int(math.Round(float64(base)*ratio)))
+}
+
+// shouldEscapeStickyForDynamicLoad reports whether a sticky session bound to
+// this account should be re-scheduled because the account is degraded.
+func shouldEscapeStickyForDynamicLoad(account *Account) bool {
+	if account == nil {
+		return false
+	}
+	cfg := account.DynamicLoadFactorConfig()
+	if !cfg.Enabled || cfg.StickyEscapeHealth <= 0 {
+		return false
+	}
+	state := accountLoadHealth.state(account.ID, cfg, time.Now())
+	if !state.Active || state.Health >= cfg.StickyEscapeHealth {
+		return false
+	}
+	slog.Info("dynamic_load_factor_sticky_escape",
+		"account_id", account.ID,
+		"health", state.Health,
+		"ttft_ms", state.TTFTMs,
+		"error_rate", state.ErrorRate,
+	)
+	return true
+}
+
+// AccountDynamicLoadState is the live health view of one account.
+type AccountDynamicLoadState struct {
+	Enabled bool `json:"enabled"`
+	// Active is false until enough samples were observed; health is then 1.
+	Active          bool     `json:"active"`
+	Samples         int64    `json:"samples"`
+	TTFTMs          *float64 `json:"ttft_ms"`
+	ErrorRate       float64  `json:"error_rate"`
+	Health          float64  `json:"health"`
+	BaseLoadFactor  int      `json:"base_load_factor"`
+	EffectiveFactor int      `json:"effective_load_factor"`
+	LastSampleAt    *int64   `json:"last_sample_at,omitempty"`
+}
+
+// DynamicLoadState returns the account's current dynamic load factor state.
+func (a *Account) DynamicLoadState() *AccountDynamicLoadState {
+	if a == nil {
+		return nil
+	}
+	cfg := a.DynamicLoadFactorConfig()
+	state := accountLoadHealth.state(a.ID, cfg, time.Now())
+	base := a.EffectiveLoadFactor()
+	out := &AccountDynamicLoadState{
+		Enabled:         cfg.Enabled,
+		Active:          state.Active,
+		Samples:         state.Samples,
+		ErrorRate:       state.ErrorRate,
+		Health:          state.Health,
+		BaseLoadFactor:  base,
+		EffectiveFactor: base,
+	}
+	if state.HasTTFT {
+		ttft := state.TTFTMs
+		out.TTFTMs = &ttft
+	}
+	if !state.LastSampleAt.IsZero() {
+		ts := state.LastSampleAt.Unix()
+		out.LastSampleAt = &ts
+	}
+	if cfg.Enabled {
+		out.EffectiveFactor = dynamicLoadFactorValue(base, cfg, state.Health)
+	}
+	return out
+}
+
+// accountLoadHealth is process-wide so every scheduler and the admin API see
+// the same observations.
+var accountLoadHealth = newAccountLoadHealthTracker()
+
+type accountLoadHealthTracker struct {
+	accounts sync.Map // int64 -> *accountLoadHealthStat
+}
+
+type accountLoadHealthStat struct {
+	mu            sync.Mutex
+	ttftMs        float64
+	hasTTFT       bool
+	errorRate     float64
+	samples       int64
+	updatedAt     time.Time
+	lastEffective int
+}
+
+type accountLoadHealthSnapshot struct {
+	Active       bool
+	Samples      int64
+	TTFTMs       float64
+	HasTTFT      bool
+	ErrorRate    float64
+	Health       float64
+	LastSampleAt time.Time
+}
+
+func newAccountLoadHealthTracker() *accountLoadHealthTracker {
+	return &accountLoadHealthTracker{}
+}
+
+func (t *accountLoadHealthTracker) get(accountID int64) *accountLoadHealthStat {
+	if v, ok := t.accounts.Load(accountID); ok {
+		return v.(*accountLoadHealthStat)
+	}
+	v, _ := t.accounts.LoadOrStore(accountID, &accountLoadHealthStat{})
+	return v.(*accountLoadHealthStat)
+}
+
+// decayedLocked pulls the stored observations toward "healthy" in proportion to
+// how long the account has been quiet. Caller holds st.mu.
+func (st *accountLoadHealthStat) decayedLocked(now time.Time, ttftGoodMs float64) (ttft float64, errRate float64) {
+	ttft, errRate = st.ttftMs, st.errorRate
+	if st.updatedAt.IsZero() {
+		return ttft, errRate
+	}
+	elapsed := now.Sub(st.updatedAt)
+	if elapsed <= 0 {
+		return ttft, errRate
+	}
+	decay := math.Exp(-float64(elapsed) / float64(dynamicLoadRecoveryTau))
+	if st.hasTTFT && ttft > ttftGoodMs {
+		ttft = ttftGoodMs + (ttft-ttftGoodMs)*decay
+	}
+	return ttft, errRate * decay
+}
+
+// reportAccountLoadHealth records one scheduling outcome of an account.
+func reportAccountLoadHealth(account *Account, success bool, firstTokenMs *int) {
+	if account == nil {
+		return
+	}
+	accountLoadHealth.report(account.ID, account.DynamicLoadFactorConfig().TTFTGoodMs, success, firstTokenMs, time.Now())
+}
+
+// report records one request outcome. Failures carry no TTFT.
+func (t *accountLoadHealthTracker) report(accountID int64, ttftGoodMs float64, success bool, firstTokenMs *int, now time.Time) {
+	if t == nil || accountID <= 0 {
+		return
+	}
+	st := t.get(accountID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	ttft, errRate := st.decayedLocked(now, ttftGoodMs)
+	sample := 0.0
+	if !success {
+		sample = 1
+	}
+	if st.samples == 0 {
+		errRate = sample
+	} else {
+		errRate = dynamicLoadEWMAAlpha*sample + (1-dynamicLoadEWMAAlpha)*errRate
+	}
+	if firstTokenMs != nil && *firstTokenMs > 0 {
+		v := float64(*firstTokenMs)
+		if st.hasTTFT {
+			ttft = dynamicLoadEWMAAlpha*v + (1-dynamicLoadEWMAAlpha)*ttft
+		} else {
+			ttft = v
+			st.hasTTFT = true
+		}
+	}
+	st.ttftMs, st.errorRate = ttft, errRate
+	st.samples++
+	st.updatedAt = now
+}
+
+func (t *accountLoadHealthTracker) state(accountID int64, cfg DynamicLoadFactorConfig, now time.Time) accountLoadHealthSnapshot {
+	out := accountLoadHealthSnapshot{Health: 1}
+	if t == nil || accountID <= 0 {
+		return out
+	}
+	v, ok := t.accounts.Load(accountID)
+	if !ok {
+		return out
+	}
+	st := v.(*accountLoadHealthStat)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	ttft, errRate := st.decayedLocked(now, cfg.TTFTGoodMs)
+	out.Samples = st.samples
+	out.TTFTMs, out.HasTTFT = ttft, st.hasTTFT
+	out.ErrorRate = errRate
+	out.LastSampleAt = st.updatedAt
+	if st.samples < dynamicLoadMinSamples {
+		return out
+	}
+	out.Active = true
+	out.Health = computeDynamicLoadHealth(cfg, ttft, st.hasTTFT, errRate)
+	return out
+}
+
+func computeDynamicLoadHealth(cfg DynamicLoadFactorConfig, ttftMs float64, hasTTFT bool, errorRate float64) float64 {
+	ttftScore := 1.0
+	if hasTTFT && cfg.TTFTBadMs > cfg.TTFTGoodMs {
+		ttftScore = 1 - clamp01((ttftMs-cfg.TTFTGoodMs)/(cfg.TTFTBadMs-cfg.TTFTGoodMs))
+	}
+	errorScore := 1.0
+	if cfg.ErrorRateBad > 0 {
+		errorScore = 1 - clamp01(errorRate/cfg.ErrorRateBad)
+	}
+	return math.Min(ttftScore, errorScore)
+}
+
+// noteEffective logs when an account's effective load factor changes so the
+// adjustment is visible in the system log.
+func (t *accountLoadHealthTracker) noteEffective(accountID int64, base, effective int, state accountLoadHealthSnapshot) {
+	if t == nil || accountID <= 0 {
+		return
+	}
+	v, ok := t.accounts.Load(accountID)
+	if !ok {
+		return
+	}
+	st := v.(*accountLoadHealthStat)
+	st.mu.Lock()
+	prev := st.lastEffective
+	st.lastEffective = effective
+	st.mu.Unlock()
+	if prev == effective || (prev == 0 && effective == base) {
+		return
+	}
+	slog.Info("dynamic_load_factor_changed",
+		"account_id", accountID,
+		"base", base,
+		"from", prev,
+		"to", effective,
+		"health", state.Health,
+		"ttft_ms", state.TTFTMs,
+		"error_rate", state.ErrorRate,
+	)
+}
+
+func resetAccountLoadHealthForTest() {
+	accountLoadHealth = newAccountLoadHealthTracker()
+}

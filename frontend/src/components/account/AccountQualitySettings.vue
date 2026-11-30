@@ -42,6 +42,73 @@
       </p>
     </div>
 
+    <!-- Dynamic load factor: OpenAI-compatible scheduling only -->
+    <div v-if="dynamicLoadSupported" class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700" data-testid="dynamic-load-settings">
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <label class="input-label mb-0">{{ t('admin.accounts.quality.dynamicLoad.enabled') }}</label>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.quality.dynamicLoad.hint') }}
+          </p>
+        </div>
+        <Toggle
+          v-model="dlEnabled"
+          data-testid="dynamic-load-enabled"
+          :aria-label="t('admin.accounts.quality.dynamicLoad.enabled')"
+        />
+      </div>
+
+      <div v-if="dlEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div v-for="field in dlFields" :key="field.key">
+          <label class="input-label">{{ t(`admin.accounts.quality.dynamicLoad.${field.label}`) }}</label>
+          <input
+            v-model.number="dlValues[field.key]"
+            type="number"
+            :min="field.min"
+            :max="field.max"
+            :step="field.step"
+            class="input"
+            :placeholder="String(field.def)"
+            :data-testid="`dynamic-load-${field.label}`"
+          />
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t(`admin.accounts.quality.dynamicLoad.${field.label}Hint`) }}
+          </p>
+        </div>
+      </div>
+
+      <div
+        v-if="dynamicLoad"
+        class="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded border border-gray-100 p-3 text-xs dark:border-dark-700 sm:grid-cols-4"
+        data-testid="dynamic-load-live"
+      >
+        <p class="col-span-2 text-gray-500 dark:text-gray-400 sm:col-span-4">
+          {{ t('admin.accounts.quality.dynamicLoad.live') }}
+        </p>
+        <div>
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.health') }}</div>
+          <div class="font-medium text-gray-900 dark:text-white">{{ formatRate(dynamicLoad.health) }}</div>
+        </div>
+        <div>
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.effective') }}</div>
+          <div class="font-medium text-gray-900 dark:text-white">
+            {{ dynamicLoad.effective_load_factor }} / {{ dynamicLoad.base_load_factor }}
+          </div>
+        </div>
+        <div>
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.ewmaTTFT') }}</div>
+          <div class="font-medium text-gray-900 dark:text-white">{{ formatMs(dynamicLoad.ttft_ms) }}</div>
+        </div>
+        <div>
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.errorRate') }}</div>
+          <div class="font-medium text-gray-900 dark:text-white">{{ formatRate(dynamicLoad.error_rate) }}</div>
+        </div>
+        <p v-if="!dynamicLoad.active" class="col-span-2 text-amber-700 dark:text-amber-300 sm:col-span-4">
+          {{ t('admin.accounts.quality.dynamicLoad.warmingUp', { samples: dynamicLoad.samples }) }}
+        </p>
+      </div>
+    </div>
+
     <!-- Model downgrade guard: OpenAI API key upstreams only -->
     <div v-if="guardSupported" class="space-y-3">
       <div>
@@ -197,8 +264,9 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
-import type { AccountQualityEvent, AccountQualityMetrics } from '@/api/admin/accounts'
+import type { AccountDynamicLoadState, AccountQualityEvent, AccountQualityMetrics } from '@/api/admin/accounts'
 import { useAppStore } from '@/stores/app'
+import { platformUsesGateway } from '@/constants/platformCatalog'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import type { Account } from '@/types'
 import Select from '@/components/common/Select.vue'
@@ -251,6 +319,65 @@ const probeSamples = ref<number>(readNumber('model_probe_samples', DEFAULT_SAMPL
 
 const knownModels = ref<string[]>([])
 const metrics = ref<AccountQualityMetrics | null>(null)
+
+// Dynamic load factor. Keep keys and defaults in sync with
+// backend/internal/service/account_dynamic_load_factor.go. Percent fields are
+// shown as 0-100 and stored as 0-1 ratios.
+interface DynamicLoadField {
+  key: string
+  label: string
+  def: number
+  min: number
+  max: number
+  step: number
+  percent?: boolean
+  allowZero?: boolean
+}
+const DL_ENABLED_KEY = 'dynamic_load_factor_enabled'
+const dlFields: DynamicLoadField[] = [
+  { key: 'dynamic_load_factor_ttft_good_ms', label: 'ttftGood', def: 4000, min: 100, max: 600000, step: 500 },
+  { key: 'dynamic_load_factor_ttft_bad_ms', label: 'ttftBad', def: 15000, min: 100, max: 600000, step: 1000 },
+  { key: 'dynamic_load_factor_error_rate_bad', label: 'errorRateBad', def: 30, min: 1, max: 100, step: 5, percent: true },
+  { key: 'dynamic_load_factor_min_ratio', label: 'minRatio', def: 20, min: 1, max: 100, step: 5, percent: true },
+  { key: 'dynamic_load_factor_sticky_escape_health', label: 'stickyEscape', def: 30, min: 0, max: 100, step: 5, percent: true, allowZero: true }
+]
+const readDynamicLoadValue = (field: DynamicLoadField): number => {
+  if (!(field.key in extra)) return field.def
+  const raw = Number(extra[field.key])
+  if (!Number.isFinite(raw) || raw < 0 || (raw === 0 && !field.allowZero)) return field.def
+  return field.percent ? Math.round(raw * 1000) / 10 : raw
+}
+const dlEnabled = ref(extra[DL_ENABLED_KEY] === true)
+const dlValues = ref<Record<string, number>>(
+  Object.fromEntries(dlFields.map(field => [field.key, readDynamicLoadValue(field)]))
+)
+const dynamicLoad = computed<AccountDynamicLoadState | null>(() => {
+  const state = metrics.value?.dynamic_load
+  return state && state.enabled ? state : null
+})
+// The health signal is fed by the OpenAI-compatible gateway only.
+const dynamicLoadSupported = computed(() => platformUsesGateway(props.account.platform, 'openai'))
+
+const applyDynamicLoadToExtra = (target: Record<string, unknown>) => {
+  if (!dynamicLoadSupported.value) return
+  if (!dlEnabled.value) {
+    // Keep thresholds so re-enabling restores them; only the switch is removed.
+    delete target[DL_ENABLED_KEY]
+    return
+  }
+  target[DL_ENABLED_KEY] = true
+  for (const field of dlFields) {
+    const raw = Number(dlValues.value[field.key])
+    const valid = Number.isFinite(raw) && (raw > 0 || (raw === 0 && !!field.allowZero))
+    const value = valid ? Math.min(field.max, raw) : field.def
+    if (value === field.def) {
+      delete target[field.key]
+    } else {
+      target[field.key] = field.percent ? value / 100 : Math.round(value)
+    }
+  }
+}
+
 const latestProbe = ref<AccountQualityEvent | null>(null)
 const probing = ref(false)
 
@@ -341,6 +468,7 @@ const applyToExtra = (target: Record<string, unknown>) => {
   setOrDelete('model_probe_interval_minutes', interval, interval !== DEFAULT_INTERVAL)
   const samples = clamp(probeSamples.value, 1, MAX_SAMPLES, DEFAULT_SAMPLES)
   setOrDelete('model_probe_samples', samples, samples !== DEFAULT_SAMPLES)
+  applyDynamicLoadToExtra(target)
 }
 
 const MANAGED_KEYS = [
@@ -350,7 +478,9 @@ const MANAGED_KEYS = [
   'model_probe_model',
   'model_probe_expected_model',
   'model_probe_interval_minutes',
-  'model_probe_samples'
+  'model_probe_samples',
+  DL_ENABLED_KEY,
+  ...dlFields.map(field => field.key)
 ]
 
 /** Reports whether the form differs from what the account extra currently stores. */

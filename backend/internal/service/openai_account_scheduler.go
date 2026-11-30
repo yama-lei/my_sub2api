@@ -574,6 +574,9 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		)
 		return nil, true, nil
 	}
+	if !req.DisableStickyEscape && shouldEscapeStickyForDynamicLoad(account) {
+		return nil, true, nil
+	}
 	result, acquireErr := s.service.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
 	if acquireErr != nil && req.DisableStickyEscape {
 		return nil, false, acquireErr
@@ -1477,7 +1480,7 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		filtered = append(filtered, account)
 		loadReq = append(loadReq, AccountWithConcurrency{
 			ID:             account.ID,
-			MaxConcurrency: account.EffectiveLoadFactor(),
+			MaxConcurrency: account.SchedulingLoadFactor(),
 		})
 	}
 	if len(filtered) == 0 {
@@ -1657,7 +1660,7 @@ func buildOpenAIAccountLoadRequest(accounts []*Account) []AccountWithConcurrency
 		}
 		loadReq = append(loadReq, AccountWithConcurrency{
 			ID:             account.ID,
-			MaxConcurrency: account.EffectiveLoadFactor(),
+			MaxConcurrency: account.SchedulingLoadFactor(),
 		})
 	}
 	return loadReq
@@ -2560,6 +2563,8 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 		return false
 	}
 	accountID := account.ID
+	// Feeds the dynamic load factor regardless of which scheduler is active.
+	reportAccountLoadHealth(account, success, firstTokenMs)
 	healthTripped := false
 	if s != nil && s.rateLimitService != nil {
 		if success {

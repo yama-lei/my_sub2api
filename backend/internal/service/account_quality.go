@@ -118,6 +118,8 @@ type AccountQualityMetrics struct {
 	AvgDurationMs    *float64             `json:"avg_duration_ms"`
 	// TPS is output tokens per second after the first token, over stream requests.
 	TPS *float64 `json:"tps"`
+	// DynamicLoad is the live dynamic load factor state (in-memory, this instance).
+	DynamicLoad *AccountDynamicLoadState `json:"dynamic_load,omitempty"`
 }
 
 // ModelProbeConfig is the per-account scheduled ModelTrace check, stored in account.Extra.
@@ -261,7 +263,32 @@ func (s *AccountQualityService) GetMetrics(ctx context.Context, accountIDs []int
 	for _, id := range accountIDs {
 		out[id] = buildAccountQualityMetrics(id, windowHours, usage[id], events[id], latest[id])
 	}
+	s.attachDynamicLoadStates(ctx, out)
 	return out, nil
+}
+
+// attachDynamicLoadStates fills the live dynamic load factor state. Best effort:
+// metrics stay useful when the account lookup fails.
+func (s *AccountQualityService) attachDynamicLoadStates(ctx context.Context, out map[int64]*AccountQualityMetrics) {
+	if s.accountRepo == nil || len(out) == 0 {
+		return
+	}
+	ids := make([]int64, 0, len(out))
+	for id := range out {
+		ids = append(ids, id)
+	}
+	accounts, err := s.accountRepo.GetByIDs(ctx, ids)
+	if err != nil {
+		return
+	}
+	for _, account := range accounts {
+		if account == nil {
+			continue
+		}
+		if m := out[account.ID]; m != nil {
+			m.DynamicLoad = account.DynamicLoadState()
+		}
+	}
 }
 
 func buildAccountQualityMetrics(accountID int64, windowHours int, usage *AccountUsageQualityStats, events *AccountEventQualityStats, latest *AccountQualityEvent) *AccountQualityMetrics {

@@ -75,7 +75,7 @@ func (s *OpsService) getAccountsLoadMapBestEffort(ctx context.Context, accounts 
 		if acc.ID <= 0 {
 			continue
 		}
-		lf := acc.EffectiveLoadFactor()
+		lf := acc.SchedulingLoadFactor()
 		if prev, ok := unique[acc.ID]; !ok || lf > prev {
 			unique[acc.ID] = lf
 		}
