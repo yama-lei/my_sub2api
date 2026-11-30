@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,9 @@ const (
 	ModelProbeVerdictFail    = "fail"
 	ModelProbeVerdictUnknown = "unknown" // expected model is not in the fingerprint bank
 	ModelProbeVerdictError   = "error"   // no usable output
+	// ModelProbeVerdictInconclusive: ModelTrace refused to attribute the
+	// outputs (outside the library or no dominant candidate).
+	ModelProbeVerdictInconclusive = "inconclusive"
 
 	modelProbeEnabledExtraKey  = "model_probe_enabled"
 	modelProbeIntervalExtraKey = "model_probe_interval_minutes"
@@ -46,9 +50,11 @@ const (
 	defaultModelProbeSamples         = 3
 	maxModelProbeSamples             = 5
 
-	modelProbeSampleTimeout   = 4 * time.Minute
-	modelProbeMaxWorkers      = 3
-	accountQualityEventMaxAge = 30 * 24 * time.Hour
+	modelProbeSampleTimeout = 4 * time.Minute
+	modelProbeMaxWorkers    = 3
+	// modelProbeSampleConcurrency matches ModelTrace's default API concurrency.
+	modelProbeSampleConcurrency = 3
+	accountQualityEventMaxAge   = 30 * 24 * time.Hour
 )
 
 // AccountQualityEvent is one row of account_quality_events.
@@ -526,10 +532,41 @@ type modelProbeDetail struct {
 	Top                 []modelProbeCandidate    `json:"top,omitempty"`
 	Samples             []modelProbeSampleDetail `json:"samples"`
 	Error               string                   `json:"error,omitempty"`
+
+	// ModelTrace v6 selective decision. The prediction is only trusted when
+	// Accepted; otherwise RejectReason says why attribution was refused.
+	Accepted              bool    `json:"accepted"`
+	AcceptedModel         string  `json:"accepted_model,omitempty"`
+	RejectReason          string  `json:"reject_reason,omitempty"`
+	RejectReasonZh        string  `json:"reject_reason_zh,omitempty"`
+	UnknownProbability    float64 `json:"unknown_probability"`
+	RunnerUp              string  `json:"runner_up,omitempty"`
+	RunnerUpProbability   float64 `json:"runner_up_probability,omitempty"`
+	RivalDominanceRatio   float64 `json:"rival_dominance_ratio,omitempty"`
+	UnknownDominanceRatio float64 `json:"unknown_dominance_ratio,omitempty"`
+	OperatingPoint        string  `json:"operating_point,omitempty"`
 }
 
-// RunProbe sends cfg.Samples ModelTrace challenges to the account, scores the
-// answers against the fingerprint bank and stores the verdict as a probe event.
+// modelProbeVerdict maps a v6 analysis onto a probe verdict. Only an accepted
+// attribution is conclusive: accepted as the expected model passes, accepted as
+// another model fails, and a refused attribution (outside the library or not
+// dominant enough) is inconclusive so noisy samples never flag an account.
+func modelProbeVerdict(analysis *modeltrace.Analysis, expected string) string {
+	switch {
+	case expected == "":
+		return ModelProbeVerdictUnknown
+	case !analysis.Accepted:
+		return ModelProbeVerdictInconclusive
+	case analysis.AcceptedModel == expected:
+		return ModelProbeVerdictPass
+	default:
+		return ModelProbeVerdictFail
+	}
+}
+
+// RunProbe sends cfg.Samples ModelTrace challenges to the account (up to
+// modelProbeSampleConcurrency at once, as upstream does), scores the answers
+// against the fingerprint bank and stores the verdict as a probe event.
 func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, cfg ModelProbeConfig) (*AccountQualityEvent, error) {
 	samples := cfg.Samples
 	if samples <= 0 {
@@ -537,12 +574,32 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 	}
 	challenges := modeltrace.GenerateChallenges(samples)
 	detail := modelProbeDetail{ExpectedModel: resolveModelProbeExpected(cfg)}
+
+	runs := make([]AccountProbeRun, len(challenges))
+	sem := make(chan struct{}, modelProbeSampleConcurrency)
+	var wg sync.WaitGroup
+	for i, ch := range challenges {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				runs[i] = AccountProbeRun{ErrorMessage: ctx.Err().Error()}
+				return
+			}
+			defer func() { <-sem }()
+			sampleCtx, cancel := context.WithTimeout(ctx, modelProbeSampleTimeout)
+			defer cancel()
+			runs[i] = s.accountTestSvc.RunProbeBackground(sampleCtx, accountID, cfg.Model, ch.Prompt)
+		}()
+	}
+	wg.Wait()
+
 	outputs := make([]modeltrace.Output, 0, len(challenges))
 	observed := ""
-	for _, ch := range challenges {
-		sampleCtx, cancel := context.WithTimeout(ctx, modelProbeSampleTimeout)
-		run := s.accountTestSvc.RunProbeBackground(sampleCtx, accountID, cfg.Model, ch.Prompt)
-		cancel()
+	for i, ch := range challenges {
+		run := runs[i]
 		sd := modelProbeSampleDetail{
 			ExpectedCount: ch.ExpectedCount,
 			Parsed:        len(modeltrace.ParseNumbers(run.Text)),
@@ -556,9 +613,6 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 		}
 		detail.Samples = append(detail.Samples, sd)
 		outputs = append(outputs, modeltrace.Output{Text: run.Text, ExpectedCount: ch.ExpectedCount})
-		if ctx.Err() != nil {
-			break
-		}
 	}
 
 	event := &AccountQualityEvent{
@@ -576,23 +630,28 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 		detail.PredictionProb = analysis.Probability
 		detail.FamilyPrediction = analysis.FamilyPrediction
 		detail.UsedOutputs = analysis.UsedOutputs
+		detail.Accepted = analysis.Accepted
+		detail.AcceptedModel = analysis.AcceptedModel
+		detail.RejectReason = analysis.RejectReason
+		detail.RejectReasonZh = analysis.RejectReasonZh
+		detail.UnknownProbability = analysis.UnknownProbability
+		detail.RunnerUp = analysis.RunnerUp
+		detail.RunnerUpProbability = analysis.RunnerUpProbability
+		detail.RivalDominanceRatio = finiteOrZero(analysis.RivalDominanceRatio)
+		detail.UnknownDominanceRatio = finiteOrZero(analysis.UnknownDominanceRatio)
+		detail.OperatingPoint = analysis.OperatingPoint
 		for i, r := range analysis.Results {
 			if i >= 3 {
 				break
 			}
 			detail.Top = append(detail.Top, modelProbeCandidate{Model: r.Model, Probability: r.Probability})
 		}
-		event.Verdict = ModelProbeVerdictUnknown
 		if detail.ExpectedModel != "" {
 			p, _ := modeltrace.ProbabilityOf(analysis, detail.ExpectedModel)
 			detail.ExpectedProbability = &p
 			event.Score = &p
-			if analysis.Prediction == detail.ExpectedModel {
-				event.Verdict = ModelProbeVerdictPass
-			} else {
-				event.Verdict = ModelProbeVerdictFail
-			}
 		}
+		event.Verdict = modelProbeVerdict(analysis, detail.ExpectedModel)
 	}
 	event.Detail, _ = json.Marshal(detail)
 	event.CreatedAt = time.Now()
@@ -610,6 +669,13 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 		zap.String("expected", detail.ExpectedModel),
 	)
 	return event, nil
+}
+
+func finiteOrZero(v float64) float64 {
+	if math.IsInf(v, 0) || math.IsNaN(v) {
+		return 0
+	}
+	return v
 }
 
 func truncateProbeError(msg string) string {

@@ -52,6 +52,7 @@ const verdictClass = (verdict: string) => {
     case 'fail':
       return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
     case 'error':
+    case 'inconclusive':
       return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
     default:
       return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'

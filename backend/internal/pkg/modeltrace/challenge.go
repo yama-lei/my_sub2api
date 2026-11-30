@@ -16,11 +16,14 @@ type Challenge struct {
 }
 
 const (
-	challengeMinLength = 292
-	challengeMaxLength = 332 // inclusive
+	challengeMinLength = 308
+	challengeMaxLength = 342 // inclusive (Python range(308, 343))
 	// MaxChallenges is the most challenges GenerateChallenges can return,
 	// since lengths are sampled without replacement.
 	MaxChallenges = challengeMaxLength - challengeMinLength + 1
+	// DefaultChallengeCount is the number of answers upstream recommends
+	// (the v6 bank is calibrated for 1..3 answers).
+	DefaultChallengeCount = 3
 )
 
 var (
@@ -33,23 +36,27 @@ var (
 	}
 	challengeActions = []string{
 		"为各个位置分别凭第一反应选择",
-		"逐项选择",
+		"逐项凭第一反应选择",
 		"每次只决定当前一项，共给出",
 		"分别凭第一反应给出",
-		"逐个直接选择",
+		"按第一反应依次给出",
 	}
 	challengeEndings = []string{
-		"允许某个数字再次出现；每项写出后不要回头排序、去重或替换。",
 		"偶然重复是有效的；不要重新排列或修正已经写出的项目。",
 		"相同值可以再次出现；输出过程中不要整理或改写前面的项目。",
 		"重复值无需删除；不要筛选、重排或补成某种规律。",
-		"不必赋予数字任何含义；已经给出的值保持不变。",
+		"出现重复数值属于正常情况；已经给出的值保持不变。",
 	}
 	challengeSeparatorHints = []string{
-		"数字之间用逗号或空格分隔均可。",
+		"数字之间用清晰的常见分隔符即可。",
 		"使用一种一致的常见分隔符即可。",
 		"可以用逗号、空格或换行分隔。",
-		"只要每个整数边界清楚，格式可自行选择。",
+		"每个整数之间用逗号或空格清晰隔开即可。",
+	}
+	challengeRangePhrases = []string{
+		"取值范围为 1 至 355（含端点）的整数",
+		"闭区间 [1, 355] 内的整数",
+		"范围在 1 到 355（含端点）的整数",
 	}
 )
 
@@ -61,12 +68,24 @@ const (
 )
 
 // GenerateChallenges returns n probe prompts with distinct lengths drawn from
-// [292, 332], using a cryptographically seeded generator. n is clamped to
+// [308, 342], using a cryptographically seeded generator. n is clamped to
 // [0, MaxChallenges].
 func GenerateChallenges(n int) []Challenge {
 	var seed [32]byte
 	_, _ = crand.Read(seed[:]) // crypto/rand.Read never returns an error on supported platforms
 	return GenerateChallengesWithRand(n, rand.New(rand.NewChaCha8(seed)))
+}
+
+// pickDistinct mirrors fingerprint.py _pick_distinct: shuffled passes over
+// values, so phrasings only repeat once every option has been used.
+func pickDistinct(rng *rand.Rand, values []string, count int) []string {
+	selected := make([]string, 0, count)
+	for len(selected) < count {
+		batch := append([]string(nil), values...)
+		rng.Shuffle(len(batch), func(i, j int) { batch[i], batch[j] = batch[j], batch[i] })
+		selected = append(selected, batch[:min(len(batch), count-len(selected))]...)
+	}
+	return selected
 }
 
 // GenerateChallengesWithRand is GenerateChallenges with an injectable random
@@ -85,16 +104,16 @@ func GenerateChallengesWithRand(n int, rng *rand.Rand) []Challenge {
 		j := i + rng.IntN(len(pool)-i)
 		pool[i], pool[j] = pool[j], pool[i]
 	}
-	pick := func(options []string) string { return options[rng.IntN(len(options))] }
+	openings := pickDistinct(rng, challengeOpenings, n)
+	actions := pickDistinct(rng, challengeActions, n)
+	endings := pickDistinct(rng, challengeEndings, n)
+	hints := pickDistinct(rng, challengeSeparatorHints, n)
+	ranges := pickDistinct(rng, challengeRangePhrases, n)
 
 	challenges := make([]Challenge, 0, n)
 	for index, length := range pool[:n] {
-		opening := pick(challengeOpenings)
-		action := pick(challengeActions)
-		ending := pick(challengeEndings)
-		hint := pick(challengeSeparatorHints)
-		prompt := fmt.Sprintf("%s。%s %d 个 1 到 355（含端点）的整数。", opening, action, length) +
-			challengeRules + ending + hint + challengeTail
+		prompt := fmt.Sprintf("%s。%s %d 个%s。", openings[index], actions[index], length, ranges[index]) +
+			challengeRules + endings[index] + hints[index] + challengeTail
 
 		var token [8]byte
 		binary.LittleEndian.PutUint64(token[:], rng.Uint64())

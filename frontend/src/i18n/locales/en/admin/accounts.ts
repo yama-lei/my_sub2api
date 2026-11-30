@@ -361,7 +361,17 @@ export default {
           pass: 'Pass',
           fail: 'Adulterated',
           unknown: 'Unknown',
-          error: 'Error'
+          error: 'Error',
+          inconclusive: 'Inconclusive'
+        },
+        decision: 'Attribution',
+        acceptedAs: 'Accepted as {model}',
+        rejected: 'Refused',
+        unknownProbability: 'out-of-library {rate}',
+        rejectReasons: {
+          outside_library_or_incompatible: 'The model is likely outside the fingerprint bank or incompatible with every bank model',
+          insufficient_margin_over_rival: 'Top candidate does not dominate the runner-up',
+          below_absolute_probability_floor: 'Top candidate is below the absolute probability floor'
         }
       },
       ollamaCloud: {

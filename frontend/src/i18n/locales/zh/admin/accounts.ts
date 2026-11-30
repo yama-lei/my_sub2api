@@ -207,7 +207,17 @@ export default {
           pass: '通过',
           fail: '掺水',
           unknown: '未知',
-          error: '出错'
+          error: '出错',
+          inconclusive: '无法判定'
+        },
+        decision: '归因判定',
+        acceptedAs: '确认为 {model}',
+        rejected: '拒绝归因',
+        unknownProbability: '库外概率 {rate}',
+        rejectReasons: {
+          outside_library_or_incompatible: '模型可能不在指纹库中，或输出与库内模型均不兼容',
+          insufficient_margin_over_rival: '首选模型相对次选优势不足',
+          below_absolute_probability_floor: '首选模型概率低于绝对阈值'
         }
       },
       ollamaCloud: {

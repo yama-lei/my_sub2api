@@ -247,6 +247,10 @@
           </template>
           <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.prediction') }}</span>
           <span class="break-words text-gray-900 dark:text-white">{{ topSummary }}</span>
+          <template v-if="probeDetail.accepted !== undefined">
+            <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.decision') }}</span>
+            <span class="break-words text-gray-900 dark:text-white" data-testid="model-probe-decision">{{ decisionSummary }}</span>
+          </template>
           <template v-if="probeDetail.samples?.length">
             <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.samples') }}</span>
             <span class="text-gray-900 dark:text-white">
@@ -293,10 +297,16 @@ interface ProbeDetail {
   top?: Array<{ model: string; probability: number }>
   samples?: Array<{ error?: string; accepted?: boolean }>
   error?: string
+  // ModelTrace v6 selective decision (absent on probes recorded before v6).
+  accepted?: boolean
+  accepted_model?: string
+  reject_reason?: string
+  reject_reason_zh?: string
+  unknown_probability?: number
 }
 
 const props = defineProps<{ account: Account; poolMode: boolean }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const appStore = useAppStore()
 
 const extra = (props.account.extra || {}) as Record<string, unknown>
@@ -408,6 +418,18 @@ const topSummary = computed(() => {
   if (!top?.length) return probeDetail.value.prediction || '-'
   return top.map(item => `${item.model} ${formatRate(item.probability)}`).join(', ')
 })
+const decisionSummary = computed(() => {
+  const d = probeDetail.value
+  const unknown = t('admin.accounts.quality.unknownProbability', { rate: formatRate(d.unknown_probability) })
+  if (d.accepted) return `${t('admin.accounts.quality.acceptedAs', { model: d.accepted_model || d.prediction || '-' })} · ${unknown}`
+  // The backend's Chinese reason carries the measured ratios, so prefer it there.
+  const reason = locale.value.startsWith('zh') && d.reject_reason_zh
+    ? d.reject_reason_zh
+    : d.reject_reason
+      ? t(`admin.accounts.quality.rejectReasons.${d.reject_reason}`, d.reject_reason)
+      : '-'
+  return `${t('admin.accounts.quality.rejected')}: ${reason} · ${unknown}`
+})
 const probeErrorText = computed(() => {
   if (probeDetail.value.error) return probeDetail.value.error
   return probeDetail.value.samples?.find(sample => sample.error)?.error || ''
@@ -432,6 +454,7 @@ const verdictClass = (verdict: string) => {
     case 'fail':
       return 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-300'
     case 'error':
+    case 'inconclusive':
       return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
     default:
       return 'bg-gray-100 text-gray-600 dark:bg-dark-700 dark:text-gray-300'

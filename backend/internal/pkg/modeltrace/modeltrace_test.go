@@ -12,42 +12,9 @@ import (
 	"testing"
 )
 
-// testdata/parity.json is produced by running the original ModelTrace
-// static/fingerprint-core.js under node on real reference outputs.
+// testdata/parity.json holds ParseNumbers cases produced by the original
+// ModelTrace static/fingerprint-core.js parseNumbers under node.
 type parityFixture struct {
-	Analyses []struct {
-		Name    string `json:"name"`
-		Outputs []struct {
-			Text          string `json:"text"`
-			ExpectedCount int    `json:"expected_count"`
-		} `json:"outputs"`
-		Expected struct {
-			Prediction         string  `json:"prediction"`
-			PredictionName     string  `json:"prediction_name"`
-			Probability        float64 `json:"probability"`
-			UsedOutputs        int     `json:"used_outputs"`
-			FamilyPrediction   string  `json:"family_prediction"`
-			FamilyProbability  float64 `json:"family_probability"`
-			CalibrationQueries string  `json:"calibration_queries"`
-			CVAccuracy         float64 `json:"cv_accuracy"`
-			Diagnostics        []struct {
-				Index          int  `json:"index"`
-				ParsedNumbers  int  `json:"parsed_numbers"`
-				MinimumNumbers int  `json:"minimum_numbers"`
-				Accepted       bool `json:"accepted"`
-			} `json:"diagnostics"`
-			Results []struct {
-				Model                  string  `json:"model"`
-				DisplayName            string  `json:"display_name"`
-				Family                 string  `json:"family"`
-				FamilyName             string  `json:"family_name"`
-				Probability            float64 `json:"probability"`
-				ConditionalProbability float64 `json:"conditional_probability"`
-				ProfileSimilarity      float64 `json:"profile_similarity"`
-				Score                  float64 `json:"score"`
-			} `json:"results"`
-		} `json:"expected"`
-	} `json:"analyses"`
 	ParseNumbers []struct {
 		Text    string `json:"text"`
 		Numbers []int  `json:"numbers"`
@@ -67,60 +34,121 @@ func loadFixture(t *testing.T) parityFixture {
 	return f
 }
 
-const tolerance = 1e-9
+// testdata/v6_parity.json is produced by running analyzeGlobalOutputs of
+// ModelTrace static/fingerprint-core.js (commit 09a0ae5) under node on real
+// reference answers from data/*_reference.jsonl plus synthetic cases.
+type v6Case struct {
+	Name    string `json:"name"`
+	Source  string `json:"source"`
+	Outputs []struct {
+		Text          string `json:"text"`
+		ExpectedCount int    `json:"expected_count"`
+	} `json:"outputs"`
+	Expected struct {
+		Prediction            string               `json:"prediction"`
+		Probability           float64              `json:"probability"`
+		InLibraryProbability  float64              `json:"in_library_probability"`
+		Decision              string               `json:"decision"`
+		AcceptedModel         *string              `json:"accepted_model"`
+		RejectReason          *string              `json:"reject_reason"`
+		RejectReasonZh        *string              `json:"reject_reason_zh"`
+		UnknownProbability    float64              `json:"unknown_probability"`
+		RunnerUp              string               `json:"runner_up_candidate"`
+		RivalDominanceRatio   float64              `json:"rival_dominance_ratio"`
+		UnknownDominanceRatio float64              `json:"unknown_dominance_ratio"`
+		FamilyPrediction      string               `json:"family_prediction"`
+		FamilyProbability     float64              `json:"family_probability"`
+		UsedOutputs           int                  `json:"used_outputs"`
+		Results               map[string][]float64 `json:"results"`
+	} `json:"expected"`
+}
 
-func near(a, b float64) bool { return math.Abs(a-b) <= tolerance }
+func loadV6Cases(t *testing.T) []v6Case {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/v6_parity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Cases []v6Case `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Cases) == 0 {
+		t.Fatal("empty v6 fixture")
+	}
+	return f.Cases
+}
+
+func (c v6Case) outputs() []Output {
+	out := make([]Output, len(c.Outputs))
+	for i, o := range c.Outputs {
+		out[i] = Output{Text: o.Text, ExpectedCount: o.ExpectedCount}
+	}
+	return out
+}
+
+// Float32-packed bank tensors and long reductions leave the Go and JS paths
+// a few ULPs apart; probabilities agree far below any decision threshold.
+const tolerance = 1e-7
+
+func near(a, b float64) bool {
+	return math.Abs(a-b) <= tolerance*math.Max(1, math.Abs(b))
+}
+
+func strOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
 
 func TestAnalyzeParityWithJS(t *testing.T) {
-	f := loadFixture(t)
-	if len(f.Analyses) == 0 {
-		t.Fatal("empty fixture")
-	}
-	for _, tc := range f.Analyses {
+	for _, tc := range loadV6Cases(t) {
 		t.Run(tc.Name, func(t *testing.T) {
-			outputs := make([]Output, len(tc.Outputs))
-			for i, o := range tc.Outputs {
-				outputs[i] = Output{Text: o.Text, ExpectedCount: o.ExpectedCount}
-			}
-			got, err := Analyze(outputs)
+			got, err := Analyze(tc.outputs())
 			if err != nil {
 				t.Fatal(err)
 			}
 			want := tc.Expected
-			if got.Prediction != want.Prediction || got.PredictionName != want.PredictionName {
+			if got.Prediction != want.Prediction {
 				t.Fatalf("prediction = %s, want %s", got.Prediction, want.Prediction)
 			}
-			if !near(got.Probability, want.Probability) {
-				t.Errorf("probability = %.17g, want %.17g", got.Probability, want.Probability)
+			if got.Accepted != (want.Decision == "accept") || got.AcceptedModel != strOrEmpty(want.AcceptedModel) ||
+				got.RejectReason != strOrEmpty(want.RejectReason) || got.RejectReasonZh != strOrEmpty(want.RejectReasonZh) {
+				t.Errorf("decision = %v %q %q %q, want %s %q %q %q", got.Accepted, got.AcceptedModel, got.RejectReason, got.RejectReasonZh,
+					want.Decision, strOrEmpty(want.AcceptedModel), strOrEmpty(want.RejectReason), strOrEmpty(want.RejectReasonZh))
 			}
-			if got.UsedOutputs != want.UsedOutputs || got.CalibrationQueries != want.CalibrationQueries || got.CVAccuracy != want.CVAccuracy {
-				t.Errorf("used/calibration = %d/%s/%g, want %d/%s/%g", got.UsedOutputs, got.CalibrationQueries, got.CVAccuracy,
-					want.UsedOutputs, want.CalibrationQueries, want.CVAccuracy)
+			if got.RunnerUp != want.RunnerUp || got.UsedOutputs != want.UsedOutputs || got.FamilyPrediction != want.FamilyPrediction {
+				t.Errorf("runner/used/family = %s/%d/%s, want %s/%d/%s", got.RunnerUp, got.UsedOutputs, got.FamilyPrediction,
+					want.RunnerUp, want.UsedOutputs, want.FamilyPrediction)
 			}
-			if got.FamilyPrediction != want.FamilyPrediction || !near(got.FamilyProbability, want.FamilyProbability) {
-				t.Errorf("family = %s %.17g, want %s %.17g", got.FamilyPrediction, got.FamilyProbability, want.FamilyPrediction, want.FamilyProbability)
-			}
-			if len(got.Diagnostics) != len(want.Diagnostics) {
-				t.Fatalf("diagnostics len = %d, want %d", len(got.Diagnostics), len(want.Diagnostics))
-			}
-			for i, d := range want.Diagnostics {
-				g := got.Diagnostics[i]
-				if g.Index != d.Index || g.ParsedNumbers != d.ParsedNumbers || g.MinimumNumbers != d.MinimumNumbers || g.Accepted != d.Accepted {
-					t.Errorf("diagnostic[%d] = %+v, want %+v", i, g, d)
+			for _, pair := range [][3]any{
+				{"probability", got.Probability, want.Probability},
+				{"in_library", got.InLibraryProbability, want.InLibraryProbability},
+				{"unknown", got.UnknownProbability, want.UnknownProbability},
+				{"rival_ratio", got.RivalDominanceRatio, want.RivalDominanceRatio},
+				{"unknown_ratio", got.UnknownDominanceRatio, want.UnknownDominanceRatio},
+				{"family_probability", got.FamilyProbability, want.FamilyProbability},
+			} {
+				if !near(pair[1].(float64), pair[2].(float64)) {
+					t.Errorf("%s = %.17g, want %.17g", pair[0], pair[1], pair[2])
 				}
 			}
 			if len(got.Results) != len(want.Results) {
 				t.Fatalf("results len = %d, want %d", len(got.Results), len(want.Results))
 			}
-			for i, w := range want.Results {
-				g := got.Results[i]
-				if g.Model != w.Model || g.DisplayName != w.DisplayName || g.Family != w.Family || g.FamilyName != w.FamilyName {
-					t.Errorf("result[%d] = %s/%s, want %s/%s", i, g.Model, g.Family, w.Model, w.Family)
-					continue
+			for _, r := range got.Results {
+				w, ok := want.Results[r.Model]
+				if !ok {
+					t.Fatalf("unexpected model %s", r.Model)
 				}
-				if !near(g.Probability, w.Probability) || !near(g.ConditionalProbability, w.ConditionalProbability) ||
-					!near(g.ProfileSimilarity, w.ProfileSimilarity) || !near(g.Score, w.Score) {
-					t.Errorf("result[%d] %s = %+v, want %+v", i, g.Model, g, w)
+				g := []float64{r.Probability, r.InLibraryProbability, r.Score, r.ProfileSimilarity, r.ConditionalProbability}
+				for i := range g {
+					if !near(g[i], w[i]) {
+						t.Errorf("%s field %d = %.17g, want %.17g", r.Model, i, g[i], w[i])
+					}
 				}
 			}
 		})
@@ -184,20 +212,14 @@ func TestAnalyzeNoAcceptedOutput(t *testing.T) {
 
 func TestKnownModelsAndProbabilityOf(t *testing.T) {
 	models := KnownModels()
-	if len(models) != 18 || models[0] != "gpt-5.4" {
+	if len(models) != 22 || models[0] != "gpt-5.4" {
 		t.Fatalf("KnownModels = %v", models)
 	}
-	f := loadFixture(t)
-	tc := f.Analyses[0]
-	outputs := []Output{}
-	for _, o := range tc.Outputs {
-		outputs = append(outputs, Output{Text: o.Text, ExpectedCount: o.ExpectedCount})
-	}
-	a, err := Analyze(outputs)
+	a, err := Analyze(loadV6Cases(t)[0].outputs())
 	if err != nil {
 		t.Fatal(err)
 	}
-	total := 0.0
+	total := a.UnknownProbability
 	for _, m := range models {
 		p, ok := ProbabilityOf(a, m)
 		if !ok {
@@ -205,14 +227,32 @@ func TestKnownModelsAndProbabilityOf(t *testing.T) {
 		}
 		total += p
 	}
-	if math.Abs(total-1) > 1e-12 {
-		t.Errorf("probabilities sum to %g", total)
+	if math.Abs(total-1) > 1e-9 {
+		t.Errorf("known + unknown probabilities sum to %g", total)
 	}
 	if _, ok := ProbabilityOf(a, "nope"); ok {
 		t.Error("unknown model reported")
 	}
 	if _, ok := ProbabilityOf(nil, models[0]); ok {
 		t.Error("nil analysis reported")
+	}
+}
+
+func TestAnalyzeOperatingPoints(t *testing.T) {
+	outputs := loadV6Cases(t)[0].outputs()
+	strict, err := AnalyzeWithOperatingPoint(outputs, "strict")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strict.OperatingPoint != "strict" || strict.Thresholds != OperatingPoints["strict"] {
+		t.Errorf("strict preset not applied: %s %+v", strict.OperatingPoint, strict.Thresholds)
+	}
+	fallback, err := AnalyzeWithOperatingPoint(outputs, "bogus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallback.OperatingPoint != DefaultOperatingPoint {
+		t.Errorf("unknown preset should fall back to default, got %s", fallback.OperatingPoint)
 	}
 }
 
@@ -225,7 +265,7 @@ func TestGenerateChallenges(t *testing.T) {
 	seen := map[int]bool{}
 	ids := map[string]bool{}
 	for i, c := range cs {
-		if c.ExpectedCount < 292 || c.ExpectedCount > 332 || seen[c.ExpectedCount] {
+		if c.ExpectedCount < 308 || c.ExpectedCount > 342 || seen[c.ExpectedCount] {
 			t.Fatalf("bad/duplicate length %d", c.ExpectedCount)
 		}
 		seen[c.ExpectedCount] = true
@@ -234,7 +274,7 @@ func TestGenerateChallenges(t *testing.T) {
 			t.Fatalf("bad id %q", c.ID)
 		}
 		ids[c.ID] = true
-		if !strings.Contains(c.Prompt, " "+strconv.Itoa(c.ExpectedCount)+" 个 1 到 355（含端点）的整数。") ||
+		if !strings.Contains(c.Prompt, " "+strconv.Itoa(c.ExpectedCount)+" 个") || !strings.Contains(c.Prompt, "355") ||
 			!strings.HasSuffix(c.Prompt, challengeTail) || !strings.Contains(c.Prompt, "禁止调用或借助任何工具") {
 			t.Fatalf("unexpected prompt %q", c.Prompt)
 		}

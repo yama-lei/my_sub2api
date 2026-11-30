@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/Wei-Shaw/sub2api/internal/pkg/modeltrace"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -45,8 +46,19 @@ func TestModelProbeConfig(t *testing.T) {
 	require.Equal(t, "gpt-6-sol", cfg.Model)
 
 	require.Equal(t, "gpt-6-sol", resolveModelProbeExpected(cfg))
-	cfg.Model = "gpt-6.1-sol"
+	cfg.Model = "gpt-4o-mini"
 	require.Equal(t, "", resolveModelProbeExpected(cfg), "models outside the bank have no expectation")
 	cfg.ExpectedModel = "GPT-6-SOL"
 	require.Equal(t, "gpt-6-sol", resolveModelProbeExpected(cfg))
+}
+
+func TestModelProbeVerdict(t *testing.T) {
+	accepted := &modeltrace.Analysis{Accepted: true, AcceptedModel: "gpt-6-sol", Prediction: "gpt-6-sol"}
+	require.Equal(t, ModelProbeVerdictPass, modelProbeVerdict(accepted, "gpt-6-sol"))
+	require.Equal(t, ModelProbeVerdictFail, modelProbeVerdict(accepted, "gpt-5.5"))
+	require.Equal(t, ModelProbeVerdictUnknown, modelProbeVerdict(accepted, ""))
+
+	rejected := &modeltrace.Analysis{Prediction: "gpt-5.5", RejectReason: modeltrace.RejectInsufficientGap}
+	require.Equal(t, ModelProbeVerdictInconclusive, modelProbeVerdict(rejected, "gpt-6-sol"),
+		"a refused attribution must not flag the account")
 }
