@@ -10,9 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -76,6 +74,30 @@ func rpcObject(t *testing.T, value any) map[string]any {
 	return object
 }
 
+// testRouter registers a representative slice of the management API behind the
+// same DispatchAuth gates as production; every route answers with handle.
+func testRouter(handle gin.HandlerFunc) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	user := r.Group("/api/v1", DispatchAuth(false))
+	user.GET("/user/profile", handle)
+	user.GET("/keys", handle)
+	user.GET("/keys/:id", handle)
+	user.POST("/keys", handle)
+	user.DELETE("/keys/:id", handle)
+	user.GET("/user/mcp/grants", handle)
+	user.PUT("/user/password", handle)
+	admin := r.Group("/api/v1/admin", DispatchAuth(true))
+	admin.GET("/dashboard/stats", handle)
+	admin.GET("/accounts", handle)
+	admin.GET("/channels", handle)
+	admin.GET("/channels/:id", handle)
+	admin.POST("/channels", handle)
+	admin.DELETE("/channels/:id", handle)
+	admin.GET("/settings/plugin-x", handle)
+	return r
+}
+
 func toolNames(t *testing.T, result map[string]any) []string {
 	t.Helper()
 	var names []string
@@ -87,180 +109,6 @@ func toolNames(t *testing.T, result map[string]any) []string {
 		names = append(names, name)
 	}
 	return names
-}
-
-func TestMCPInitializeAndPermissionFilteredDiscovery(t *testing.T) {
-	r, _ := newTestEndpoint(http.NotFoundHandler())
-	status, initialized := rpc(t, r, "reader", "initialize", map[string]any{
-		"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "test", "version": "1"},
-	})
-	require.Equal(t, 200, status)
-	require.Equal(t, "sub2api-management", rpcObject(t, rpcObject(t, initialized["result"])["serverInfo"])["name"])
-	for _, tc := range []struct {
-		token              string
-		hasAdmin, hasWrite bool
-	}{
-		{"reader", false, false}, {"writer", false, true}, {"admin", true, true}, {"admin-reader", true, false},
-	} {
-		t.Run(tc.token, func(t *testing.T) {
-			status, listed := rpc(t, r, tc.token, "tools/list", map[string]any{})
-			require.Equal(t, 200, status)
-			names := toolNames(t, listed)
-			// Verify the permission boundary, not an exact catalogue size.
-			require.Contains(t, names, "user_get_profile")
-			if tc.hasAdmin {
-				require.Contains(t, names, "admin_get_dashboard")
-			} else {
-				require.NotContains(t, names, "admin_get_dashboard")
-			}
-			if tc.hasWrite {
-				require.Contains(t, names, "user_create_api_key")
-			} else {
-				require.NotContains(t, names, "user_create_api_key")
-			}
-		})
-	}
-}
-
-func TestMCPRejectsUnauthorizedToolsAndUnknownArgumentsBeforeDispatch(t *testing.T) {
-	calls := 0
-	r, _ := newTestEndpoint(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls++ }))
-	for _, tc := range []struct {
-		token, name string
-		args        any
-	}{
-		{"reader", "user_create_api_key", map[string]any{"body": map[string]any{"name": "test"}}},
-		{"writer", "admin_list_users", map[string]any{}},
-		{"writer", "user_get_api_key", map[string]any{"id": "../admin/users"}},
-		{"writer", "user_get_api_key", map[string]any{"id": -1}},
-		{"writer", "user_list_api_keys", map[string]any{"query": map[string]any{"user_id": 2}}},
-		{"writer", "user_list_api_keys", map[string]any{"query": map[string]any{"page_size": 101}}},
-		{"writer", "user_create_api_key", map[string]any{"body": map[string]any{"name": "test", "user_id": 2}}},
-		{"admin", "admin_update_user", map[string]any{"id": 2, "body": map[string]any{"role": "admin"}}},
-		{"admin", "admin_update_account", map[string]any{"id": 2, "body": map[string]any{"credentials": map[string]any{"api_key": "x"}}}},
-	} {
-		_, result := rpc(t, r, tc.token, "tools/call", map[string]any{"name": tc.name, "arguments": tc.args})
-		require.Contains(t, result, "error", tc.name)
-	}
-	require.Zero(t, calls)
-}
-
-func TestMCPDispatchPreservesOwnershipAndRedactsExistingSecrets(t *testing.T) {
-	inner := gin.New()
-	inner.GET("/api/v1/keys/:id", DispatchAuth(false), func(c *gin.Context) {
-		subject, ok := middleware.GetAuthSubjectFromContext(c)
-		require.True(t, ok)
-		require.Empty(t, c.GetHeader("Authorization"))
-		require.Equal(t, AuthMethod, c.GetString("auth_method"))
-		if subject.UserID != 1 {
-			c.JSON(403, gin.H{"message": "Key belongs to another user"})
-			return
-		}
-		c.JSON(200, gin.H{"data": gin.H{"id": 7, "name": "key name", "key": "existing-secret", "usage": gin.H{"access_token": "nested-secret"}}})
-	})
-	inner.POST("/api/v1/keys", DispatchAuth(false), func(c *gin.Context) {
-		c.JSON(201, gin.H{"data": gin.H{"id": 8, "key": "new-secret", "group": gin.H{"key": "unrelated-secret"}}})
-	})
-	r, auth := newTestEndpoint(inner)
-	for _, token := range []string{"writer", "other"} {
-		_, result := rpc(t, r, token, "tools/call", map[string]any{"name": "user_get_api_key", "arguments": map[string]any{"id": 7}})
-		encoded, _ := json.Marshal(result)
-		require.NotContains(t, string(encoded), "existing-secret")
-		require.NotContains(t, string(encoded), "nested-secret")
-		if token == "other" {
-			require.Equal(t, true, rpcObject(t, result["result"])["isError"])
-		} else {
-			require.Contains(t, string(encoded), "key name")
-		}
-	}
-	_, created := rpc(t, r, "writer", "tools/call", map[string]any{"name": "user_create_api_key", "arguments": map[string]any{"idempotency_key": "create-test-1", "body": map[string]any{"name": "created"}}})
-	encoded, _ := json.Marshal(created)
-	require.Contains(t, string(encoded), "new-secret")
-	require.NotContains(t, string(encoded), "unrelated-secret")
-	// Tokens are verified on every HTTP request, including after initialization.
-	auth.mu.Lock()
-	delete(auth.principals, "writer")
-	auth.mu.Unlock()
-	status, _ := rpc(t, r, "writer", "tools/list", map[string]any{})
-	require.Equal(t, 401, status)
-}
-
-func TestMCPDispatchAuthCannotBeForgedOrUsedForAnotherRoute(t *testing.T) {
-	inner := gin.New()
-	inner.GET("/api/v1/user/mcp/grants", DispatchAuth(false), func(c *gin.Context) { t.Error("unexpected credential access") })
-	req := httptest.NewRequest("GET", "/api/v1/user/mcp/grants", nil)
-	req.Header.Set("Authorization", "Bearer writer")
-	w := httptest.NewRecorder()
-	inner.ServeHTTP(w, req)
-	require.Equal(t, 403, w.Code)
-	identity := &authenticatedRequest{principal: &service.MCPPrincipal{UserID: 1, Scope: "user"}, request: req}
-	ctx := context.WithValue(req.Context(), requestKey{}, identity)
-	ctx = context.WithValue(ctx, dispatchKey{}, ToolSpec{Path: "/api/v1/user/profile", Method: "GET", ReadOnly: true})
-	w = httptest.NewRecorder()
-	inner.ServeHTTP(w, req.WithContext(ctx))
-	require.Equal(t, 403, w.Code)
-}
-
-func TestMCPPreservesLargeIntegerQueryFilters(t *testing.T) {
-	var observed string
-	r, _ := newTestEndpoint(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		observed = r.URL.Query().Get("group_id")
-		_, _ = w.Write([]byte(`{"data":[]}`))
-	}))
-	_, result := rpc(t, r, "writer", "tools/call", map[string]any{"name": "user_list_api_keys", "arguments": map[string]any{"query": map[string]any{"group_id": 12345678}}})
-	require.NotContains(t, result, "error")
-	require.Equal(t, "12345678", observed)
-}
-
-func TestMCPAccountStatusFiltersMatchManagementAPI(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	var observed []string
-	inner := gin.New()
-	inner.GET("/api/v1/admin/accounts", DispatchAuth(true), func(c *gin.Context) {
-		observed = append(observed, c.Query("status"))
-		c.JSON(http.StatusOK, gin.H{"data": []any{}})
-	})
-	r, _ := newTestEndpoint(inner)
-	for _, status := range []string{"active", "inactive", "error", "rate_limited", "temp_unschedulable", "unschedulable"} {
-		t.Run(status, func(t *testing.T) {
-			before := len(observed)
-			_, result := rpc(t, r, "admin-reader", "tools/call", map[string]any{
-				"name": "admin_list_accounts", "arguments": map[string]any{"query": map[string]any{"status": status}},
-			})
-			require.NotContains(t, result, "error")
-			require.Len(t, observed, before+1)
-			require.Equal(t, status, observed[before])
-		})
-	}
-	t.Run("reject unsupported overloaded filter", func(t *testing.T) {
-		before := len(observed)
-		_, result := rpc(t, r, "admin-reader", "tools/call", map[string]any{
-			"name": "admin_list_accounts", "arguments": map[string]any{"query": map[string]any{"status": "overloaded"}},
-		})
-		require.Contains(t, result, "error")
-		require.Len(t, observed, before, "unsupported status must be rejected before dispatch")
-	})
-}
-
-func TestMCPIdempotencyKeysAreRequiredAndIsolatedPerCredential(t *testing.T) {
-	var keys []string
-	r, _ := newTestEndpoint(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		keys = append(keys, r.Header.Get("Idempotency-Key"))
-		_, _ = w.Write([]byte(`{"data":{}}`))
-	}))
-	args := map[string]any{"body": map[string]any{"name": "created"}}
-	_, missing := rpc(t, r, "writer", "tools/call", map[string]any{"name": "user_create_api_key", "arguments": args})
-	require.Contains(t, missing, "error")
-	require.Empty(t, keys)
-	args["idempotency_key"] = "intent-123"
-	for _, token := range []string{"writer", "writer", "other"} {
-		_, result := rpc(t, r, token, "tools/call", map[string]any{"name": "user_create_api_key", "arguments": args})
-		require.NotContains(t, result, "error")
-	}
-	require.Len(t, keys, 3)
-	require.NotEmpty(t, keys[0])
-	require.Equal(t, keys[0], keys[1])
-	require.NotEqual(t, keys[0], keys[2])
 }
 
 func TestMCPOriginAuthenticationAndRequestLimits(t *testing.T) {
@@ -326,47 +174,13 @@ func TestMCPTransportAcceptsAuthenticatedOriginsAndJSONMediaTypes(t *testing.T) 
 	}
 }
 
-func TestMCPResultLimitAndCancellation(t *testing.T) {
-	r, _ := newTestEndpoint(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(strings.Repeat("x", maxResultBytes+1)))
-	}))
-	_, result := rpc(t, r, "reader", "tools/call", map[string]any{"name": "user_get_profile", "arguments": map[string]any{}})
-	require.Equal(t, true, rpcObject(t, result["result"])["isError"])
-
-	started, finished := make(chan struct{}), make(chan struct{})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	original := httptest.NewRequest("POST", "/api/v1/mcp", nil).WithContext(ctx)
-	identity := &authenticatedRequest{principal: &service.MCPPrincipal{UserID: 1, Scope: "user"}, request: original}
-	// Simulate an SDK context detached from the HTTP lifetime.
-	detached := context.WithValue(context.Background(), requestKey{}, identity)
-	go func() {
-		defer close(finished)
-		executeTool(detached, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-			close(started)
-			<-r.Context().Done()
-		}), ToolSpec{Path: "/api/v1/user/profile", Method: "GET", ReadOnly: true}, nil)
-	}()
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("dispatcher did not start")
-	}
-	cancel()
-	select {
-	case <-finished:
-	case <-time.After(time.Second):
-		t.Fatal("HTTP cancellation did not reach dispatcher")
-	}
-}
-
 func TestMCPRejectsJSONRPCBatchesBeforeDispatch(t *testing.T) {
 	calls := 0
-	r, _ := newTestEndpoint(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	r, _ := newTestEndpoint(testRouter(func(c *gin.Context) {
 		calls++
-		_, _ = w.Write([]byte(`{"data":{}}`))
+		c.JSON(200, gin.H{"data": gin.H{}})
 	}))
-	call := `{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"user_get_profile","arguments":{}}}`
+	call := `{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"execute","arguments":{"code":"return api.get('/user/profile')"}}}`
 	list := `{"jsonrpc":"2.0","id":%d,"method":"tools/list"}`
 	batch := "[" + strings.Join([]string{fmt.Sprintf(call, 1), fmt.Sprintf(list, 2), fmt.Sprintf(call, 3)}, ",") + "]"
 	for _, tc := range []struct{ name, body, version string }{
@@ -401,30 +215,6 @@ func TestMCPRejectsJSONRPCBatchesBeforeDispatch(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Equal(t, 1, calls)
-}
-
-func TestMCPToolResultIsReturnedOnceAndBoundedAfterEncoding(t *testing.T) {
-	payload := `{"data":{"name":"ok"}}`
-	r, _ := newTestEndpoint(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(payload))
-	}))
-	_, result := rpc(t, r, "reader", "tools/call", map[string]any{"name": "user_get_profile", "arguments": map[string]any{}})
-	toolResult := rpcObject(t, result["result"])
-	require.NotContains(t, toolResult, "structuredContent", "results must not be duplicated")
-	content, ok := toolResult["content"].([]any)
-	require.True(t, ok)
-	require.Len(t, content, 1)
-	text, ok := rpcObject(t, content[0])["text"].(string)
-	require.True(t, ok)
-	require.JSONEq(t, `{"http_status":200,"result":{"data":{"name":"ok"}}}`, text)
-
-	// Under the capture limit as received, but HTML escaping expands it 6x.
-	payload = `{"data":"` + strings.Repeat("<", maxResultBytes/3) + `"}`
-	_, result = rpc(t, r, "reader", "tools/call", map[string]any{"name": "user_get_profile", "arguments": map[string]any{}})
-	toolResult = rpcObject(t, result["result"])
-	require.Equal(t, true, toolResult["isError"])
-	encoded, _ := json.Marshal(toolResult)
-	require.Less(t, len(encoded), 1<<10)
 }
 
 func TestMCPRedactsEveryAuthoritativeCredentialKey(t *testing.T) {

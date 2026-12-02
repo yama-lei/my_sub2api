@@ -9,6 +9,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/managementmcp"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/alicebob/miniredis/v2"
@@ -60,22 +61,21 @@ func mcpRateLimitRPC(t *testing.T, endpoint http.Handler, token, method string, 
 
 func TestMCPToolCallsConsumeGlobalBudgetOnce(t *testing.T) {
 	for _, tc := range []struct {
-		role, tool string
-		args       map[string]any
+		role, code string
 		status     int
 	}{
-		{service.RoleUser, "user_get_api_key", map[string]any{"id": 9}, http.StatusOK},
+		{service.RoleUser, `return api.get("/keys/9")`, http.StatusOK},
 		// The compliance response proves the request passed the admin limiter.
-		{service.RoleAdmin, "admin_get_dashboard", map[string]any{}, http.StatusLocked},
+		{service.RoleAdmin, `return api.get("/admin/dashboard/stats")`, http.StatusLocked},
 	} {
 		t.Run(tc.role, func(t *testing.T) {
 			endpoint, token, mr := newMCPRateLimitEndpoint(t, tc.role, 2)
-			params := map[string]any{"name": tc.tool, "arguments": tc.args}
+			params := map[string]any{"name": managementmcp.ExecuteTool, "arguments": map[string]any{"code": tc.code}}
 			for i := 0; i < 2; i++ {
 				w := mcpRateLimitRPC(t, endpoint, token, "tools/call", params)
 				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 				result := decodeMCPRouteToolResult(t, w.Body.Bytes())
-				require.Equal(t, tc.status, result.Result.Payload.HTTPStatus, w.Body.String())
+				require.Equal(t, tc.status, result.Result.Payload.Status(), w.Body.String())
 			}
 			count, err := mr.Get("rate_limit:panel:global:user:7")
 			require.NoError(t, err)
@@ -99,15 +99,15 @@ func TestMCPDiscoveryHasItsOwnBoundedBudget(t *testing.T) {
 
 func TestMCPDispatchRetainsHeavyRateLimit(t *testing.T) {
 	endpoint, token, mr := newMCPRateLimitEndpoint(t, service.RoleUser, 10)
-	params := map[string]any{"name": "user_get_usage_stats", "arguments": map[string]any{
-		// A malformed date reaches the real handler without needing a usage DB.
-		"query": map[string]any{"start_date": "2026-99-99"},
+	// A malformed date reaches the real handler without needing a usage DB.
+	params := map[string]any{"name": managementmcp.ExecuteTool, "arguments": map[string]any{
+		"code": `return api.get("/usage/stats", {start_date: "2026-99-99"})`,
 	}}
 	for _, status := range []int{http.StatusBadRequest, http.StatusTooManyRequests} {
 		w := mcpRateLimitRPC(t, endpoint, token, "tools/call", params)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		result := decodeMCPRouteToolResult(t, w.Body.Bytes())
-		require.Equal(t, status, result.Result.Payload.HTTPStatus, w.Body.String())
+		require.Equal(t, status, result.Result.Payload.Status(), w.Body.String())
 	}
 	count, err := mr.Get("rate_limit:panel:global:user:7")
 	require.NoError(t, err)

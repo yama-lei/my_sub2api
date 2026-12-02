@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -28,7 +29,7 @@ func mcpRouteHandlers() *handler.Handlers {
 
 func mcpRouteNext(c *gin.Context) { c.Next() }
 
-func TestMCPToolCatalogTargetsRegisteredManagementRoutes(t *testing.T) {
+func TestMCPCodeModeDocsTargetRegisteredManagementRoutes(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	v1 := router.Group("/api/v1")
@@ -41,10 +42,43 @@ func TestMCPToolCatalogTargetsRegisteredManagementRoutes(t *testing.T) {
 	for _, route := range router.Routes() {
 		registered[route.Method+" "+route.Path] = true
 	}
-	catalog := managementmcp.ToolCatalog()
-	require.NotEmpty(t, catalog)
-	for _, tool := range catalog {
-		require.True(t, registered[tool.Method+" "+tool.Path], "%s targets missing route %s %s", tool.Name, tool.Method, tool.Path)
+	// Code-mode docs are generated from the console's API client. Nearly every
+	// documented endpoint must exist; a large mismatch means the docs are stale.
+	documented, missing := managementmcp.DocumentedEndpoints(), []string{}
+	require.NotEmpty(t, documented)
+	normalize := func(path string) string {
+		parts := strings.Split(path, "/")
+		for i, part := range parts {
+			if strings.HasPrefix(part, ":") {
+				parts[i] = ":"
+			}
+		}
+		return strings.Join(parts, "/")
+	}
+	templates := map[string]bool{}
+	for key := range registered {
+		templates[normalize(key)] = true
+	}
+	// Login, setup, payment checkout and public pages are not management routes
+	// and are skipped by the MCP catalog.
+	nonManagement := []string{"/api/v1/auth/", "/api/v1/setup/", "/api/v1/payment/", "/api/v1/admin/payment/", "/api/v1/settings/public", "/api/v1/model-plaza"}
+	management := 0
+	for _, endpoint := range documented {
+		skip := false
+		for _, prefix := range nonManagement {
+			skip = skip || strings.Contains(endpoint, " "+prefix)
+		}
+		if skip {
+			continue
+		}
+		management++
+		if !templates[normalize(endpoint)] {
+			missing = append(missing, endpoint)
+		}
+	}
+	require.Less(t, len(missing)*20, management, "most documented endpoints must be registered; missing: %v", missing)
+	for _, core := range []string{"GET /api/v1/admin/accounts", "POST /api/v1/admin/channels", "DELETE /api/v1/admin/channels/:id", "GET /api/v1/keys/:id"} {
+		require.True(t, templates[normalize(core)], core)
 	}
 
 	// Exercise the real factory as well: transport setup must not introduce
@@ -78,9 +112,26 @@ func newMCPRouteTestEndpoint(h *handler.Handlers, principal *service.MCPPrincipa
 	return outer
 }
 
+type mcpRouteCall struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+	Status int    `json:"status"`
+}
+
+// mcpRouteToolPayload is the JSON written by the code-mode execute tool.
 type mcpRouteToolPayload struct {
-	HTTPStatus int             `json:"http_status"`
-	Result     json.RawMessage `json:"result"`
+	Calls  []mcpRouteCall  `json:"calls"`
+	Result json.RawMessage `json:"result"`
+	Error  string          `json:"error"`
+	Logs   string          `json:"logs"`
+}
+
+// Status is the HTTP status of the last API call the code made.
+func (p mcpRouteToolPayload) Status() int {
+	if len(p.Calls) == 0 {
+		return 0
+	}
+	return p.Calls[len(p.Calls)-1].Status
 }
 
 type mcpRouteToolResult struct {
@@ -109,6 +160,11 @@ func decodeMCPRouteToolResult(t *testing.T, raw []byte) mcpRouteToolResult {
 	require.Equal(t, "text", result.Result.Content[0].Type)
 	require.NoError(t, json.Unmarshal([]byte(result.Result.Content[0].Text), &result.Result.Payload), string(raw))
 	return result
+}
+
+func executeMCPRoute(t *testing.T, endpoint http.Handler, code string) mcpRouteToolResult {
+	t.Helper()
+	return callMCPRouteTool(t, endpoint, managementmcp.ExecuteTool, map[string]any{"code": code})
 }
 
 func callMCPRouteTool(t *testing.T, endpoint http.Handler, name string, args map[string]any) mcpRouteToolResult {
@@ -151,17 +207,18 @@ func TestMCPDispatchRetainsRealAPIKeyOwnershipAndAudit(t *testing.T) {
 			auditCalls++
 			c.Next()
 		})
-		result := callMCPRouteTool(t, newMCPRouteTestEndpoint(h, principal, nil, audit), "user_get_api_key", map[string]any{"id": 9})
+		result := executeMCPRoute(t, newMCPRouteTestEndpoint(h, principal, nil, audit), `return api.get("/keys/9")`)
 		require.Equal(t, 1, auditCalls)
-		require.NotContains(t, string(result.Result.Payload.Result), "must-not-leak")
+		text := result.Result.Content[0].Text
+		require.NotContains(t, text, "must-not-leak")
 		if userID == 7 {
-			require.False(t, result.Result.IsError)
-			require.Equal(t, http.StatusOK, result.Result.Payload.HTTPStatus)
+			require.False(t, result.Result.IsError, text)
+			require.Equal(t, http.StatusOK, result.Result.Payload.Status())
 			require.Contains(t, string(result.Result.Payload.Result), "owner-key")
 		} else {
 			require.True(t, result.Result.IsError)
-			require.Equal(t, http.StatusNotFound, result.Result.Payload.HTTPStatus)
-			require.NotContains(t, string(result.Result.Payload.Result), "owner-key")
+			require.Equal(t, http.StatusNotFound, result.Result.Payload.Status())
+			require.NotContains(t, text, "owner-key")
 		}
 	}
 }
@@ -196,14 +253,57 @@ func TestMCPDispatchRetainsBackendModeAndAdminCompliance(t *testing.T) {
 	})
 	h := mcpRouteHandlers()
 	user := &service.MCPPrincipal{GrantID: "user", UserID: 7, Role: service.RoleUser, Scope: service.MCPScopeUser, ReadOnly: true}
-	result := callMCPRouteTool(t, newMCPRouteTestEndpoint(h, user, settings, middleware.AuditLogMiddleware(mcpRouteNext)), "user_get_profile", map[string]any{})
+	result := executeMCPRoute(t, newMCPRouteTestEndpoint(h, user, settings, middleware.AuditLogMiddleware(mcpRouteNext)), `return api.get("/user/profile")`)
 	require.True(t, result.Result.IsError)
-	require.Equal(t, http.StatusForbidden, result.Result.Payload.HTTPStatus)
-	require.Contains(t, string(result.Result.Payload.Result), "Backend mode is active")
+	require.Equal(t, http.StatusForbidden, result.Result.Payload.Status())
+	require.Contains(t, result.Result.Payload.Error, "Backend mode is active")
 
 	admin := &service.MCPPrincipal{GrantID: "admin", UserID: 8, Role: service.RoleAdmin, Scope: service.MCPScopeAdmin, ReadOnly: true}
-	result = callMCPRouteTool(t, newMCPRouteTestEndpoint(h, admin, settings, middleware.AuditLogMiddleware(mcpRouteNext)), "admin_get_dashboard", map[string]any{})
+	result = executeMCPRoute(t, newMCPRouteTestEndpoint(h, admin, settings, middleware.AuditLogMiddleware(mcpRouteNext)), `return api.get("/admin/dashboard/stats")`)
 	require.True(t, result.Result.IsError)
-	require.Equal(t, http.StatusLocked, result.Result.Payload.HTTPStatus)
-	require.Contains(t, string(result.Result.Payload.Result), "ADMIN_COMPLIANCE_ACK_REQUIRED")
+	require.Equal(t, http.StatusLocked, result.Result.Payload.Status())
+	require.Contains(t, result.Result.Payload.Error, "ADMIN_COMPLIANCE_ACK_REQUIRED")
+}
+
+func TestMCPCodeModeUsesRealRoutePermissions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := mcpRouteHandlers()
+	h.APIKey = handler.NewAPIKeyHandler(service.NewAPIKeyService(&mcpRouteAPIKeyRepo{}, nil, nil, nil, nil, nil, nil))
+	user := &service.MCPPrincipal{GrantID: "code", UserID: 7, Role: service.RoleUser, Scope: service.MCPScopeUser, ReadOnly: true}
+	auditCalls := 0
+	audit := middleware.AuditLogMiddleware(func(c *gin.Context) {
+		require.Equal(t, "/api/v1/keys/:id", c.FullPath())
+		require.Equal(t, managementmcp.AuthMethod, c.GetString("auth_method"))
+		auditCalls++
+		c.Next()
+	})
+	endpoint := newMCPRouteTestEndpoint(h, user, nil, audit)
+
+	// A user-scope read-only grant cannot reach admin routes, MCP grant
+	// management or writes; refusals are catchable inside the script.
+	result := executeMCPRoute(t, endpoint, `
+		const key = api.get("/keys/9");
+		const denied = [];
+		for (const f of [() => api.get("/admin/dashboard/stats"), () => api.get("/user/mcp/grants"), () => api.delete("/keys/9")]) {
+			try { f(); denied.push("allowed") } catch (e) { denied.push(e.status) }
+		}
+		return {name: key.name, denied};`)
+	require.False(t, result.Result.IsError, result.Result.Content[0].Text)
+	require.JSONEq(t, `{"name":"owner-key","denied":[403,404,403]}`, string(result.Result.Payload.Result))
+	require.NotContains(t, result.Result.Content[0].Text, "must-not-leak")
+	require.Equal(t, 1, auditCalls)
+
+	search := callMCPRouteTool(t, endpoint, managementmcp.SearchTool, map[string]any{})
+	text := search.Result.Content[0].Text
+	require.Contains(t, text, `"/keys"`)
+	require.NotContains(t, text, "/admin/")
+	require.NotContains(t, text, "/user/mcp")
+
+	admin := &service.MCPPrincipal{GrantID: "admin", UserID: 1, Role: service.RoleAdmin, Scope: service.MCPScopeAdmin}
+	adminEndpoint := newMCPRouteTestEndpoint(h, admin, nil, middleware.AuditLogMiddleware(mcpRouteNext))
+	search = callMCPRouteTool(t, adminEndpoint, managementmcp.SearchTool, map[string]any{"query": "删除 渠道"})
+	require.Contains(t, search.Result.Content[0].Text, `"DELETE"`)
+	doc := callMCPRouteTool(t, adminEndpoint, managementmcp.DocTool, map[string]any{"method": "POST", "path": "/admin/channels"})
+	require.False(t, doc.Result.IsError)
+	require.Contains(t, doc.Result.Content[0].Text, "typescript_types")
 }

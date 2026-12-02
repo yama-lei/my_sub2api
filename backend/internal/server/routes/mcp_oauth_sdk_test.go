@@ -89,10 +89,8 @@ func TestMCPOAuthOfficialGoSDKInteroperability(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names = append(names, tool.Name)
 	}
-	require.Contains(t, names, "user_get_api_key")
-	require.NotContains(t, names, "user_create_api_key")
-	require.NotContains(t, names, "admin_get_dashboard")
-	called, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "user_get_api_key", Arguments: map[string]any{"id": 9}})
+	require.ElementsMatch(t, []string{"search_api", "get_api_doc", "execute"}, names)
+	called, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "execute", Arguments: map[string]any{"code": `return api.get("/keys/9")`}})
 	require.NoError(t, err)
 	require.False(t, called.IsError)
 	encoded, err := json.Marshal(called)
