@@ -84,8 +84,8 @@ const DataTableStub = {
       <span v-for="column in columns" :key="column.key" data-test="column-key">{{ column.key }}</span>
       <div v-for="row in data" :key="row.id">
         <div data-test="select-row"><slot name="cell-select" :row="row" /></div>
-        <slot name="cell-created_at" :value="row.created_at" :row="row" />
-        <div data-test="account-rate"><slot name="cell-rate_multiplier" :row="row" /></div>
+        <div data-test="account-name"><slot name="cell-name" :value="row.name" :row="row" /></div>
+        <div data-test="account-rate"><slot name="cell-scheduling" :row="row" /></div>
       </div>
     </div>
   `
@@ -96,8 +96,8 @@ const ProbeDataTableStub = {
   template: `
     <div>
       <div v-for="row in data" :key="row.id">
-        <div data-test="account-rate"><slot name="cell-rate_multiplier" :row="row" /></div>
-        <slot name="cell-upstream_billing_rate" :row="row" />
+        <div data-test="account-rate"><slot name="cell-scheduling" :row="row" /></div>
+        <slot name="cell-name" :value="row.name" :row="row" />
       </div>
     </div>
   `
@@ -211,7 +211,7 @@ describe('admin AccountsView bulk edit scope', () => {
     expect(wrapper.get('[data-test="bulk-edit-modal"]').attributes('data-target-mode')).toBe('filtered')
   })
 
-  it('renders the created_at column by default', async () => {
+  it('shows the created date in the expanded row details', async () => {
     listAccounts.mockResolvedValue({
       items: [
         {
@@ -271,12 +271,11 @@ describe('admin AccountsView bulk edit scope', () => {
     await flushPromises()
 
     const columnKeys = wrapper.findAll('[data-test="column-key"]').map(node => node.text())
-    expect(columnKeys).toContain('created_at')
-    const columns = wrapper.getComponent(DataTableStub).props('columns') as Array<{ key: string; label: string; sortable: boolean }>
-    expect(columns.find(column => column.key === 'created_at')).toMatchObject({
-      label: 'admin.accounts.columns.createdAt',
-      sortable: true
-    })
+    expect(columnKeys).toEqual(expect.arrayContaining(['name', 'score', 'today_cost', 'usage', 'scheduling', 'actions']))
+    expect(columnKeys).not.toContain('created_at')
+
+    await wrapper.get('[data-testid="account-row-expand"]').trigger('click')
+    expect(wrapper.get('[data-testid="account-row-details"]').text()).toContain('admin.accounts.columns.createdAt')
   })
 
   it('passes the loaded global probe state to every upstream billing cell', async () => {
@@ -307,7 +306,7 @@ describe('admin AccountsView bulk edit scope', () => {
           TablePageLayout: { template: '<div><slot name="table" /></div>' },
           DataTable: {
             props: ['data'],
-            template: '<div><div v-for="row in data" :key="row.id"><slot name="cell-upstream_billing_rate" :row="row" /></div></div>'
+            template: '<div><div v-for="row in data" :key="row.id"><slot name="cell-name" :value="row.name" :row="row" /></div></div>'
           },
           UpstreamBillingRateCell: {
             props: ['globalProbeEnabled'],
@@ -345,6 +344,7 @@ describe('admin AccountsView bulk edit scope', () => {
     await flushPromises()
 
     expect(getUpstreamBillingProbeSettings).toHaveBeenCalledTimes(1)
+    await wrapper.get('[data-testid="account-row-expand"]').trigger('click')
     expect(wrapper.get('[data-test="upstream-billing-cell"]').attributes('data-global-enabled')).toBe('false')
   })
 
@@ -482,7 +482,7 @@ describe('admin AccountsView bulk edit scope', () => {
 
     expect(probeUpstreamBillingBatch).toHaveBeenCalledWith([11])
     expect(listAccounts).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('[data-test="account-rate"]').text()).toBe('0.065x')
+    expect(wrapper.get('[data-test="account-rate"]').text()).toContain('0.065x')
   })
 
   it('does not report a successful batch probe as failed when reconciliation is skipped', async () => {
@@ -620,11 +620,12 @@ describe('admin AccountsView bulk edit scope', () => {
     })
 
     await flushPromises()
+    await wrapper.get('[data-testid="account-row-expand"]').trigger('click')
     await wrapper.get('[data-testid="upstream-billing-probe"]').trigger('click')
     await flushPromises()
 
     expect(probeUpstreamBilling).toHaveBeenCalledWith(7)
     expect(listAccounts).toHaveBeenCalledTimes(1)
-    expect(wrapper.get('[data-test="account-rate"]').text()).toBe('0.065x')
+    expect(wrapper.get('[data-test="account-rate"]').text()).toContain('0.065x')
   })
 })

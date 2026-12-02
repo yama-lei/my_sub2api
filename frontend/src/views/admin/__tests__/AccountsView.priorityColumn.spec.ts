@@ -106,11 +106,12 @@ describe('admin AccountsView priority column preferences', () => {
     })
   })
 
-  it('shows priority as a sortable column for fresh preferences', async () => {
+  it('keeps priority sortable after it moved into the scheduling column', async () => {
     const wrapper = mountView()
     await flushPromises()
 
-    expect(wrapper.get('[data-column="priority"]').text()).toBe('sortable')
+    expect(wrapper.find('[data-column="priority"]').exists()).toBe(false)
+    expect(wrapper.get('[data-column="scheduling"]').exists()).toBe(true)
 
     await wrapper.get('[data-test="sort-priority"]').trigger('click')
     await flushPromises()
@@ -123,30 +124,25 @@ describe('admin AccountsView priority column preferences', () => {
     )
   })
 
-  it('preserves an existing preference that explicitly hides priority', async () => {
-    localStorage.setItem('account-hidden-columns', JSON.stringify(['priority', 'today_stats']))
+  it('preserves a saved preference that hides a merged column', async () => {
+    localStorage.setItem('account-hidden-columns-v2', JSON.stringify(['groups']))
     localStorage.setItem('account-hidden-columns-version', 'scheduler-score-hidden-by-default')
 
     const wrapper = mountView()
     await flushPromises()
 
-    expect(wrapper.find('[data-column="priority"]').exists()).toBe(false)
-    expect(JSON.parse(localStorage.getItem('account-hidden-columns') || '[]')).toEqual([
-      'priority',
-      'today_stats'
-    ])
+    expect(wrapper.find('[data-column="groups"]').exists()).toBe(false)
+    expect(wrapper.get('[data-column="scheduling"]').exists()).toBe(true)
+    expect(JSON.parse(localStorage.getItem('account-hidden-columns-v2') || '[]')).toEqual(['groups'])
   })
 
-  it('keeps priority visible while migrating older saved preferences', async () => {
-    localStorage.setItem('account-hidden-columns', JSON.stringify(['today_stats']))
+  it('ignores column preferences saved by the old wide layout', async () => {
+    localStorage.setItem('account-hidden-columns', JSON.stringify(['usage', 'today_stats']))
 
     const wrapper = mountView()
     await flushPromises()
 
-    expect(wrapper.get('[data-column="priority"]').text()).toBe('sortable')
-    expect(JSON.parse(localStorage.getItem('account-hidden-columns') || '[]')).toEqual(
-      expect.arrayContaining(['today_stats', 'scheduler_score'])
-    )
-    expect(JSON.parse(localStorage.getItem('account-hidden-columns') || '[]')).not.toContain('priority')
+    expect(wrapper.get('[data-column="usage"]').exists()).toBe(true)
+    expect(JSON.parse(localStorage.getItem('account-hidden-columns-v2') || '[]')).toEqual(['scheduler_score'])
   })
 })

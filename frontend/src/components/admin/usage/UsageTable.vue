@@ -49,7 +49,17 @@
         </template>
 
         <template #cell-account="{ row }">
-          <span class="text-sm text-gray-900 dark:text-white">{{ row.account?.name || '-' }}</span>
+          <span v-if="row.account" class="text-sm text-gray-900 dark:text-white">{{ row.account.name || '-' }}</span>
+          <span v-else-if="row.route_account" class="inline-flex items-center gap-1 whitespace-nowrap text-sm" data-testid="route-account">
+            <template v-if="row.route_account.mine">
+              <span class="text-gray-900 dark:text-white">{{ row.route_account.name }}</span>
+              <span class="badge badge-primary">{{ t('usage.routeAccount.mine') }}</span>
+            </template>
+            <span v-else class="text-gray-500 dark:text-gray-400" :title="t('usage.routeAccount.anonymousHint')">
+              {{ row.route_account.platform || t('usage.routeAccount.other') }} · #{{ row.route_account.code }}
+            </span>
+          </span>
+          <span v-else class="text-sm text-gray-400 dark:text-gray-500">-</span>
         </template>
 
         <template #cell-model="{ row }">

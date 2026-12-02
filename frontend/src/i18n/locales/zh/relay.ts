@@ -140,6 +140,21 @@ export default {
       hideAccounts: '收起账号',
       myAccount: '我的账号',
       otherAccount: '其他账号',
+      score: {
+        avg: '均分 {score}',
+        avgHint: '分组内可用账号的平均评分（0-100，初始 90）',
+        hint: '账号评分 0-100，初始 90，综合短期调用质量、24 小时历史和同组相对表现；评分越高分到的流量越多',
+        short: '短期',
+        long: '长期',
+        relative: '相对',
+        capped: '失败率过高，评分已封顶'
+      },
+      sort: {
+        label: '排序',
+        default: '默认排序',
+        score: '按均分',
+        available: '按可用账号数'
+      },
       until: '{time} 恢复',
       createKey: '用这个分组创建密钥',
       manage: '管理我的账号',

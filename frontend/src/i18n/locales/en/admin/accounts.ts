@@ -262,7 +262,34 @@ export default {
         viewTempUnschedDetails: 'View temp unschedulable details',
         tempUnschedulableUntil: 'Resumes {time}'
       },
+      expandDetails: 'Show details',
+      collapseDetails: 'Hide details',
+      sort: {
+        label: 'Sort by',
+        asc: 'Ascending',
+        desc: 'Descending',
+        name: 'Name',
+        score: 'Score',
+        todayCost: 'Today cost',
+        todayRequests: 'Today requests',
+        priority: 'Priority',
+        status: 'Status',
+        lastUsed: 'Last used',
+        createdAt: 'Created',
+        expiresAt: 'Expires',
+        rateMultiplier: 'Billing rate',
+        upstreamRate: 'Upstream rate',
+        id: 'Account ID'
+      },
+      score: {
+        capped: 'Capped',
+        hint: 'Account score 0-100, starting at 90. Built from short-term call quality (TTFT/failure rate, 50%), 24h history (30%) and performance relative to its groups (20%); with few samples it stays near 90. 90 maps to a 1.0x load factor, up to 1.1x. The small line shows short / long / relative.',
+        tooltip: 'Score {score} (short {short} / long {long} / relative {relative}, effective samples {samples})'
+      },
       columns: {
+        account: 'Account',
+        score: 'Score',
+        scheduling: 'Scheduling',
         name: 'Name',
         id: 'Account ID',
         platformType: 'Platform/Type',
@@ -296,7 +323,7 @@ export default {
       quality: {
         dynamicLoad: {
           title: 'Dynamic load factor',
-          hint: 'Scales the load factor by recent TTFT and failure rate: a degrading account gets fewer new sessions and recovers gradually (about 10 min time constant).',
+          hint: 'Scales the load factor by the account score: 90 maps to 1.0x, up to 1.1x, down to the minimum ratio below. The score combines short-term TTFT/failure rate, 24h history and performance relative to the group; a degrading account gets fewer new sessions and recovers gradually (about 10 min time constant).',
           enabled: 'Enable dynamic load factor',
           ttftGood: 'Healthy TTFT (ms)',
           ttftGoodHint: 'Average TTFT at or below this is fully healthy',
@@ -307,9 +334,10 @@ export default {
           minRatio: 'Minimum ratio (%)',
           minRatioHint: 'Effective load factor never drops below base × this ratio',
           stickyEscape: 'Sticky session escape (%)',
-          stickyEscapeHint: 'Below this health, existing sessions move to other accounts; 0 disables',
+          stickyEscapeHint: 'Below this account score (out of 100), existing sessions move to other accounts; 0 disables',
           live: 'Live state (this instance, in memory)',
-          health: 'Health',
+          score: 'Account score (short / long / relative)',
+          health: 'Short-term health',
           effective: 'Effective load factor',
           ewmaTTFT: 'Avg TTFT',
           errorRate: 'Failure rate',

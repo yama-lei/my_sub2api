@@ -6,6 +6,7 @@
 import { apiClient } from '../client'
 import type { OpenAIReferralRefreshResult, OpenAIReferralSendResult } from '@/types/openaiReferrals'
 import type {
+  AccountScore,
   Account,
   AccountListItem,
   CreateAccountRequest,
@@ -1175,6 +1176,7 @@ export interface AccountDynamicLoadState {
   base_load_factor: number
   effective_load_factor: number
   last_sample_at?: number
+  score?: AccountScore | null
 }
 
 export async function getBatchQualityMetrics(

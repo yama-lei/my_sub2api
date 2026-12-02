@@ -693,6 +693,11 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 
 // RecordUsage 记录使用量并扣费（或更新订阅用量）
 func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInput) error {
+	// Successful non-OpenAI forwards feed the account score; OpenAI reports
+	// through ReportOpenAIAccountScheduleResult instead.
+	if input != nil && input.Result != nil {
+		reportAccountLoadHealth(input.Account, true, input.Result.FirstTokenMs)
+	}
 	return s.recordUsageCore(ctx, &recordUsageCoreInput{
 		Result:             input.Result,
 		APIKey:             input.APIKey,

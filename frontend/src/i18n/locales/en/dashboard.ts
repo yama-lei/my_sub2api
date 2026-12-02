@@ -360,6 +360,12 @@ export default {
     inSelectedRange: 'in selected range',
     perRequest: 'per request',
     apiKeyFilter: 'API Key',
+    routeAccount: {
+      column: 'Routed account',
+      mine: 'Mine',
+      other: 'Account',
+      anonymousHint: 'Accounts of other suppliers are shown by an anonymous code; the same code means the same account'
+    },
     allApiKeys: 'All API Keys',
     timeRange: 'Time Range',
     exportCsv: 'Export CSV',

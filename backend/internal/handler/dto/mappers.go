@@ -764,6 +764,31 @@ func UsageLogFromService(l *service.UsageLog) *UsageLog {
 	return &u
 }
 
+// UsageLogFromServiceForUser converts a usage log for the user who made the
+// request. The serving account is named only when the viewer owns it; for any
+// other account the raw ID is withheld and pseudonym(accountID) is shown.
+func UsageLogFromServiceForUser(l *service.UsageLog, viewerID int64, pseudonym func(int64) string) *UsageLog {
+	u := UsageLogFromService(l)
+	if u == nil || l.AccountID <= 0 {
+		return u
+	}
+	route := &UsageRouteAccount{}
+	if a := l.Account; a != nil {
+		route.Platform, route.Type = a.Platform, a.Type
+		if a.OwnerUserID != nil && *a.OwnerUserID == viewerID {
+			route.Mine, route.Name = true, a.Name
+		}
+	}
+	if !route.Mine {
+		u.AccountID = 0
+		if pseudonym != nil {
+			route.Code = pseudonym(l.AccountID)
+		}
+	}
+	u.RouteAccount = route
+	return u
+}
+
 // UsageLogFromServiceAdmin converts a service UsageLog to DTO for admin users.
 // It includes minimal Account info (ID, Name only) and IP address.
 func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {

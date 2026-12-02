@@ -71,12 +71,12 @@ const DataTableStub = {
         <div v-if="column.key === 'usage'" data-test="usage-header">
           <slot :name="'header-' + column.key" :column="column" />
         </div>
-        <div v-if="column.key === 'upstream_billing_rate'" data-test="upstream-billing-header">
-          <slot :name="'header-' + column.key" :column="column" />
-        </div>
       </template>
+      <div v-for="row in data" :key="'name-' + row.id" data-test="account-name">
+        <slot name="cell-name" :row="row" :value="row.name" />
+      </div>
       <div v-for="row in data" :key="row.id" data-test="account-rate">
-        <slot name="cell-rate_multiplier" :row="row" />
+        <slot name="cell-scheduling" :row="row" />
       </div>
     </div>
   `
@@ -192,18 +192,34 @@ describe('admin AccountsView usage windows hint', () => {
     expect(columns.some(column => column.key === 'ollama_cloud_usage')).toBe(false)
   })
 
-  it('renders the upstream billing trust warning next to the declared-rate column', async () => {
+  it('renders the upstream billing trust warning in the expanded row details', async () => {
+    listAccounts.mockResolvedValueOnce({
+      items: [{
+        id: 8,
+        name: 'detail-account',
+        platform: 'openai',
+        type: 'apikey',
+        status: 'active',
+        schedulable: true,
+        created_at: '2026-07-13T00:00:00Z',
+        updated_at: '2026-07-13T00:00:00Z'
+      }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1
+    })
     const wrapper = mountView()
     await flushPromises()
 
-    const header = wrapper.find('[data-test="upstream-billing-header"]')
-    expect(header.exists()).toBe(true)
-    expect(header.text()).toContain('admin.accounts.columns.upstreamBillingRate')
-    expect(wrapper.findAll('[data-test="usage-windows-hint"]').some(node =>
+    expect(wrapper.find('[data-testid="account-row-details"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="account-row-expand"]').trigger('click')
+
+    const details = wrapper.get('[data-testid="account-row-details"]')
+    expect(details.text()).toContain('admin.accounts.columns.upstreamBillingRate')
+    expect(details.findAll('[data-test="usage-windows-hint"]').some(node =>
       node.text() === 'admin.accounts.upstreamBilling.trustWarning'
     )).toBe(true)
-    const columns = wrapper.getComponent(DataTableStub).props('columns') as Array<{ key: string; sortable: boolean }>
-    expect(columns.find(column => column.key === 'upstream_billing_rate')?.sortable).toBe(true)
   })
 
   it('shows account multipliers with enough precision to match declared rates', async () => {
@@ -232,7 +248,7 @@ describe('admin AccountsView usage windows hint', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    expect(wrapper.get('[data-test="account-rate"]').text()).toBe('0.065x')
+    expect(wrapper.get('[data-test="account-rate"]').text()).toContain('0.065x')
     const indicator = wrapper.get('[data-testid="account-rate-sync-indicator"]')
     expect(indicator.attributes('title')).toBe('admin.accounts.upstreamBilling.syncedRateTooltip')
   })

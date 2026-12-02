@@ -7,9 +7,11 @@ import (
 	"time"
 )
 
-// Dynamic load factor: scales an account's scheduling load factor by its recent
-// health (TTFT and failure rate) so a degrading upstream receives fewer new
-// sessions, and optionally sheds its sticky sessions, without manual edits.
+// Dynamic load factor: scales an account's scheduling load factor by its score
+// (see account_score.go), which combines live health (TTFT and failure rate),
+// 24h history and group-relative performance, so a degrading upstream receives
+// fewer new sessions, and optionally sheds its sticky sessions, without manual
+// edits. The live health below is the score's short-term component.
 //
 // Configuration lives in account.Extra (all optional except the switch):
 //
@@ -18,7 +20,7 @@ import (
 //	dynamic_load_factor_ttft_bad_ms         number  TTFT at or above this is fully unhealthy (default 15000)
 //	dynamic_load_factor_error_rate_bad      number  failure rate (0-1) treated as fully unhealthy (default 0.3)
 //	dynamic_load_factor_min_ratio           number  floor of the load factor multiplier (default 0.2)
-//	dynamic_load_factor_sticky_escape_health number health below which sticky sessions move away; 0 disables (default 0.3)
+//	dynamic_load_factor_sticky_escape_health number score/100 at or below which sticky sessions move away; 0 disables (default 0.3)
 const (
 	AccountExtraDynamicLoadFactorEnabled      = "dynamic_load_factor_enabled"
 	AccountExtraDynamicLoadFactorTTFTGoodMs   = "dynamic_load_factor_ttft_good_ms"
@@ -100,15 +102,12 @@ func (a *Account) SchedulingLoadFactor() int {
 	if !cfg.Enabled {
 		return base
 	}
-	state := accountLoadHealth.state(a.ID, cfg, time.Now())
-	effective := dynamicLoadFactorValue(base, cfg, state.Health)
-	accountLoadHealth.noteEffective(a.ID, base, effective, state)
+	now := time.Now()
+	state := accountLoadHealth.state(a.ID, cfg, now)
+	score := computeAccountScore(cfg, state, loadAccountScoreComponents(a.ID, now))
+	effective := scoreLoadFactorValue(base, cfg, score.Score)
+	accountLoadHealth.noteEffective(a.ID, base, effective, state, score.Score)
 	return effective
-}
-
-func dynamicLoadFactorValue(base int, cfg DynamicLoadFactorConfig, health float64) int {
-	ratio := cfg.MinRatio + (1-cfg.MinRatio)*clamp01(health)
-	return max(1, int(math.Round(float64(base)*ratio)))
 }
 
 // shouldEscapeStickyForDynamicLoad reports whether a sticky session bound to
@@ -121,12 +120,18 @@ func shouldEscapeStickyForDynamicLoad(account *Account) bool {
 	if !cfg.Enabled || cfg.StickyEscapeHealth <= 0 {
 		return false
 	}
-	state := accountLoadHealth.state(account.ID, cfg, time.Now())
-	if !state.Active || state.Health >= cfg.StickyEscapeHealth {
+	now := time.Now()
+	state := accountLoadHealth.state(account.ID, cfg, now)
+	if !state.Active {
+		return false
+	}
+	score := computeAccountScore(cfg, state, loadAccountScoreComponents(account.ID, now))
+	if score.Score > cfg.StickyEscapeHealth*100 {
 		return false
 	}
 	slog.Info("dynamic_load_factor_sticky_escape",
 		"account_id", account.ID,
+		"score", score.Score,
 		"health", state.Health,
 		"ttft_ms", state.TTFTMs,
 		"error_rate", state.ErrorRate,
@@ -146,6 +151,8 @@ type AccountDynamicLoadState struct {
 	BaseLoadFactor  int      `json:"base_load_factor"`
 	EffectiveFactor int      `json:"effective_load_factor"`
 	LastSampleAt    *int64   `json:"last_sample_at,omitempty"`
+	// Score is the account score the effective factor is derived from.
+	Score AccountScore `json:"score"`
 }
 
 // DynamicLoadState returns the account's current dynamic load factor state.
@@ -154,7 +161,9 @@ func (a *Account) DynamicLoadState() *AccountDynamicLoadState {
 		return nil
 	}
 	cfg := a.DynamicLoadFactorConfig()
-	state := accountLoadHealth.state(a.ID, cfg, time.Now())
+	now := time.Now()
+	state := accountLoadHealth.state(a.ID, cfg, now)
+	score := computeAccountScore(cfg, state, loadAccountScoreComponents(a.ID, now))
 	base := a.EffectiveLoadFactor()
 	out := &AccountDynamicLoadState{
 		Enabled:         cfg.Enabled,
@@ -164,6 +173,7 @@ func (a *Account) DynamicLoadState() *AccountDynamicLoadState {
 		Health:          state.Health,
 		BaseLoadFactor:  base,
 		EffectiveFactor: base,
+		Score:           score,
 	}
 	if state.HasTTFT {
 		ttft := state.TTFTMs
@@ -174,7 +184,7 @@ func (a *Account) DynamicLoadState() *AccountDynamicLoadState {
 		out.LastSampleAt = &ts
 	}
 	if cfg.Enabled {
-		out.EffectiveFactor = dynamicLoadFactorValue(base, cfg, state.Health)
+		out.EffectiveFactor = scoreLoadFactorValue(base, cfg, score.Score)
 	}
 	return out
 }
@@ -198,13 +208,16 @@ type accountLoadHealthStat struct {
 }
 
 type accountLoadHealthSnapshot struct {
-	Active       bool
-	Samples      int64
-	TTFTMs       float64
-	HasTTFT      bool
-	ErrorRate    float64
-	Health       float64
-	LastSampleAt time.Time
+	Active  bool
+	Samples int64
+	// EffectiveSamples is the sample count capped and decayed by idle time; it
+	// is the confidence the score gives the live data.
+	EffectiveSamples float64
+	TTFTMs           float64
+	HasTTFT          bool
+	ErrorRate        float64
+	Health           float64
+	LastSampleAt     time.Time
 }
 
 func newAccountLoadHealthTracker() *accountLoadHealthTracker {
@@ -243,6 +256,12 @@ func reportAccountLoadHealth(account *Account, success bool, firstTokenMs *int) 
 		return
 	}
 	accountLoadHealth.report(account.ID, account.DynamicLoadFactorConfig().TTFTGoodMs, success, firstTokenMs, time.Now())
+}
+
+// ReportAccountHealthFailure records a provider failure of an account for its
+// score. Used by gateways that only know the account ID at failover time.
+func ReportAccountHealthFailure(accountID int64) {
+	accountLoadHealth.report(accountID, defaultDynamicLoadTTFTGoodMs, false, nil, time.Now())
 }
 
 // report records one request outcome. Failures carry no TTFT.
@@ -294,6 +313,12 @@ func (t *accountLoadHealthTracker) state(accountID int64, cfg DynamicLoadFactorC
 	out.TTFTMs, out.HasTTFT = ttft, st.hasTTFT
 	out.ErrorRate = errRate
 	out.LastSampleAt = st.updatedAt
+	out.EffectiveSamples = math.Min(float64(st.samples), accountScoreMaxSamples)
+	if !st.updatedAt.IsZero() {
+		if idle := now.Sub(st.updatedAt); idle > 0 {
+			out.EffectiveSamples *= math.Exp(-float64(idle) / float64(dynamicLoadRecoveryTau))
+		}
+	}
 	if st.samples < dynamicLoadMinSamples {
 		return out
 	}
@@ -316,7 +341,7 @@ func computeDynamicLoadHealth(cfg DynamicLoadFactorConfig, ttftMs float64, hasTT
 
 // noteEffective logs when an account's effective load factor changes so the
 // adjustment is visible in the system log.
-func (t *accountLoadHealthTracker) noteEffective(accountID int64, base, effective int, state accountLoadHealthSnapshot) {
+func (t *accountLoadHealthTracker) noteEffective(accountID int64, base, effective int, state accountLoadHealthSnapshot, score float64) {
 	if t == nil || accountID <= 0 {
 		return
 	}
@@ -337,6 +362,7 @@ func (t *accountLoadHealthTracker) noteEffective(accountID int64, base, effectiv
 		"base", base,
 		"from", prev,
 		"to", effective,
+		"score", score,
 		"health", state.Health,
 		"ttft_ms", state.TTFTMs,
 		"error_rate", state.ErrorRate,
@@ -345,4 +371,8 @@ func (t *accountLoadHealthTracker) noteEffective(accountID int64, base, effectiv
 
 func resetAccountLoadHealthForTest() {
 	accountLoadHealth = newAccountLoadHealthTracker()
+	accountScoreComponents.Range(func(k, _ any) bool {
+		accountScoreComponents.Delete(k)
+		return true
+	})
 }

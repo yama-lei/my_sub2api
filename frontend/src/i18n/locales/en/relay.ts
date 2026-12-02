@@ -140,6 +140,21 @@ export default {
       hideAccounts: 'Hide accounts',
       myAccount: 'My account',
       otherAccount: 'Other account',
+      score: {
+        avg: 'Avg {score}',
+        avgHint: 'Average score of the available accounts in this group (0-100, starts at 90)',
+        hint: 'Account score 0-100, starting at 90, from short-term call quality, 24h history and performance relative to the group; higher scores receive more traffic',
+        short: 'Short',
+        long: 'Long',
+        relative: 'Relative',
+        capped: 'Failure rate too high, score capped'
+      },
+      sort: {
+        label: 'Sort',
+        default: 'Default order',
+        score: 'By average score',
+        available: 'By available accounts'
+      },
       until: 'recovers {time}',
       createKey: 'Create a key for this group',
       manage: 'Manage my accounts',

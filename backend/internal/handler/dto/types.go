@@ -681,6 +681,20 @@ type UsageLog struct {
 	APIKey       *APIKey           `json:"api_key,omitempty"`
 	Group        *Group            `json:"group,omitempty"`
 	Subscription *UserSubscription `json:"subscription,omitempty"`
+
+	// RouteAccount is the account that served the request, as the requesting
+	// user may see it. Only set on the user-facing usage endpoints.
+	RouteAccount *UsageRouteAccount `json:"route_account,omitempty"`
+}
+
+// UsageRouteAccount identifies the serving account to a regular user. Name is
+// set only for the user's own accounts; others carry a pseudonymous Code.
+type UsageRouteAccount struct {
+	Mine     bool   `json:"mine"`
+	Name     string `json:"name,omitempty"`
+	Code     string `json:"code,omitempty"`
+	Platform string `json:"platform,omitempty"`
+	Type     string `json:"type,omitempty"`
 }
 
 // AdminUsageLog 是管理员接口使用的 usage log DTO（包含管理员字段）。

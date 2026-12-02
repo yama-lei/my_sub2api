@@ -218,8 +218,9 @@ describe('admin AccountsView scheduler score column', () => {
     expect(groupedCell.text()).toContain('2')
   })
 
-  it('keeps scheduler score hidden for old saved column settings until the admin opts in again', async () => {
+  it('keeps scheduler score hidden by default even when an old layout showed it', async () => {
     localStorage.setItem('account-hidden-columns', JSON.stringify(['today_stats']))
+    localStorage.setItem('account-hidden-columns-version', 'scheduler-score-hidden-by-default')
 
     mountView()
     await flushPromises()
@@ -227,11 +228,11 @@ describe('admin AccountsView scheduler score column', () => {
     expect(listAccounts.mock.calls[0]?.[2]).toEqual(expect.objectContaining({
       include_scheduler_score: '0'
     }))
-    expect(JSON.parse(localStorage.getItem('account-hidden-columns') || '[]')).toContain('scheduler_score')
+    expect(JSON.parse(localStorage.getItem('account-hidden-columns-v2') || '[]')).toContain('scheduler_score')
   })
 
-  it('requests scheduler scores when the migrated column settings explicitly show the column', async () => {
-    localStorage.setItem('account-hidden-columns', JSON.stringify(['today_stats']))
+  it('requests scheduler scores when the saved layout explicitly shows the column', async () => {
+    localStorage.setItem('account-hidden-columns-v2', JSON.stringify(['groups']))
     localStorage.setItem('account-hidden-columns-version', 'scheduler-score-hidden-by-default')
 
     mountView()

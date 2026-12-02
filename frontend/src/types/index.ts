@@ -1325,6 +1325,8 @@ export interface Account {
     sticky_weighted_enabled: boolean
   } | null
   scheduler_scores?: AccountSchedulerGroupScore[] | null
+  /** Account quality score (0-100, prior 90) driving the dynamic load factor. */
+  quality_score?: AccountScore | null
   priority: number
   rate_multiplier?: number // Account billing multiplier (>=0, 0 means free)
   status: 'active' | 'inactive' | 'error'
@@ -1828,6 +1830,14 @@ export type UsageRequestType = 'unknown' | 'sync' | 'stream' | 'ws_v2' | 'cyber'
 export type ImageSizeSource = 'output' | 'input' | 'default' | 'legacy'
 export type ImageSizeBreakdown = Record<string, number>
 
+export interface UsageRouteAccount {
+  mine: boolean
+  name?: string
+  code?: string
+  platform?: string
+  type?: string
+}
+
 export interface UsageLog {
   id: number
   user_id: number
@@ -1897,6 +1907,8 @@ export interface UsageLog {
   api_key?: ApiKey
   group?: Group
   subscription?: UserSubscription
+  /** Serving account as the requesting user may see it (user endpoints only). */
+  route_account?: UsageRouteAccount | null
 }
 
 export interface UsageLogAccountSummary {
@@ -2585,3 +2597,13 @@ export type {
   PlatformQuotaWindow,
   PlatformQuotasResponse,
 } from '@/api/admin/users'
+
+/** Account score breakdown; sub-scores are 0-1 and null without enough data. */
+export interface AccountScore {
+  score: number
+  short?: number | null
+  long?: number | null
+  relative?: number | null
+  samples: number
+  capped: boolean
+}

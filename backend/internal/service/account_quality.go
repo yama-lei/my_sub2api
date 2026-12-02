@@ -98,6 +98,8 @@ type AccountQualityRepository interface {
 	ListEvents(ctx context.Context, accountID int64, kind string, limit int) ([]*AccountQualityEvent, error)
 	UsageStats(ctx context.Context, accountIDs []int64, since time.Time) (map[int64]*AccountUsageQualityStats, error)
 	EventStats(ctx context.Context, accountIDs []int64, since time.Time) (map[int64]*AccountEventQualityStats, error)
+	// ProviderErrorStats counts provider-attributed request failures (ops error log).
+	ProviderErrorStats(ctx context.Context, accountIDs []int64, since time.Time) (map[int64]*AccountErrorQualityStats, error)
 	LatestProbes(ctx context.Context, accountIDs []int64) (map[int64]*AccountQualityEvent, error)
 	ListProbeEnabledAccountIDs(ctx context.Context) ([]int64, error)
 	DeleteEventsBefore(ctx context.Context, before time.Time) (int64, error)
@@ -337,12 +339,18 @@ func (s *AccountQualityService) ListEvents(ctx context.Context, accountID int64,
 
 // Start launches the probe scheduler (ticks every minute).
 func (s *AccountQualityService) Start() {
-	if s == nil || s.repo == nil || s.accountTestSvc == nil {
+	if s == nil || s.repo == nil {
 		return
 	}
 	s.startOnce.Do(func() {
-		s.wg.Add(1)
-		go s.loop()
+		if s.accountRepo != nil {
+			s.wg.Add(1)
+			go s.scoreLoop()
+		}
+		if s.accountTestSvc != nil {
+			s.wg.Add(1)
+			go s.loop()
+		}
 	})
 }
 

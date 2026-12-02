@@ -85,6 +85,10 @@
         <p class="col-span-2 text-gray-500 dark:text-gray-400 sm:col-span-4">
           {{ t('admin.accounts.quality.dynamicLoad.live') }}
         </p>
+        <div v-if="dynamicLoad.score" class="col-span-2 sm:col-span-4" data-testid="dynamic-load-score">
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.score') }}</div>
+          <AccountScoreCell :score="dynamicLoad.score" />
+        </div>
         <div>
           <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.health') }}</div>
           <div class="font-medium text-gray-900 dark:text-white">{{ formatRate(dynamicLoad.health) }}</div>
@@ -267,6 +271,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import AccountScoreCell from '@/components/account/AccountScoreCell.vue'
 import { adminAPI } from '@/api/admin'
 import type { AccountDynamicLoadState, AccountQualityEvent, AccountQualityMetrics } from '@/api/admin/accounts'
 import { useAppStore } from '@/stores/app'

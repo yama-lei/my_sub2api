@@ -115,6 +115,31 @@ func (r *accountQualityRepository) UsageStats(ctx context.Context, accountIDs []
 	return out, rows.Err()
 }
 
+// ProviderErrorStats counts failures the upstream is responsible for. Client
+// errors, platform-side rejections and business limits are excluded.
+func (r *accountQualityRepository) ProviderErrorStats(ctx context.Context, accountIDs []int64, since time.Time) (map[int64]*service.AccountErrorQualityStats, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT account_id, COUNT(*)
+		FROM ops_error_logs
+		WHERE account_id = ANY($1) AND created_at >= $2
+			AND error_owner = 'provider' AND NOT is_business_limited
+		GROUP BY account_id
+	`, pq.Array(accountIDs), since)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]*service.AccountErrorQualityStats, len(accountIDs))
+	for rows.Next() {
+		st := &service.AccountErrorQualityStats{}
+		if err := rows.Scan(&st.AccountID, &st.Errors); err != nil {
+			return nil, err
+		}
+		out[st.AccountID] = st
+	}
+	return out, rows.Err()
+}
+
 func nullFloatPtr(v sql.NullFloat64) *float64 {
 	if !v.Valid {
 		return nil

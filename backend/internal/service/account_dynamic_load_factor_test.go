@@ -45,17 +45,27 @@ func TestDynamicLoadFactorScalesWithTTFT(t *testing.T) {
 	t.Cleanup(resetAccountLoadHealthForTest)
 	acc := dynamicLoadTestAccount(3, map[string]any{AccountExtraDynamicLoadFactorEnabled: true})
 
+	// Only the short component exists, so raw = 100*health, blended with the
+	// prior 90 (weight 20) over 10 samples.
 	feedLoadHealth(accountLoadHealth, 3, 10, true, 3000, time.Now())
-	require.Equal(t, 20, acc.SchedulingLoadFactor(), "healthy TTFT keeps base")
+	// health 1: score (1800+1000)/30 = 93.3 -> ratio 1.037 -> 20.7
+	require.Equal(t, 21, acc.SchedulingLoadFactor(), "healthy TTFT earns a small bonus")
 
 	resetAccountLoadHealthForTest()
-	// Midway between good (4s) and bad (15s): health 0.5 -> ratio 0.2+0.8*0.5 = 0.6.
+	// Midway between good (4s) and bad (15s): health 0.5 -> score 76.7 -> ratio 0.852.
 	feedLoadHealth(accountLoadHealth, 3, 10, true, 9500, time.Now())
-	require.Equal(t, 12, acc.SchedulingLoadFactor())
+	require.Equal(t, 17, acc.SchedulingLoadFactor())
 	require.False(t, shouldEscapeStickyForDynamicLoad(acc))
 
 	resetAccountLoadHealthForTest()
+	// health 0 over 10 samples: score 60, the prior still holds it up.
 	feedLoadHealth(accountLoadHealth, 3, 10, true, 60000, time.Now())
+	require.Equal(t, 13, acc.SchedulingLoadFactor())
+	require.False(t, shouldEscapeStickyForDynamicLoad(acc))
+
+	resetAccountLoadHealthForTest()
+	// Many slow samples overwhelm the prior: score 1800/220 = 8.2.
+	feedLoadHealth(accountLoadHealth, 3, 200, true, 60000, time.Now())
 	require.Equal(t, 4, acc.SchedulingLoadFactor(), "floors at min_ratio")
 	require.True(t, shouldEscapeStickyForDynamicLoad(acc))
 }
@@ -70,7 +80,10 @@ func TestDynamicLoadFactorErrorRate(t *testing.T) {
 	state := acc.DynamicLoadState()
 	require.True(t, state.Active)
 	require.Greater(t, state.ErrorRate, 0.3)
-	require.Equal(t, 4, state.EffectiveFactor)
+	require.True(t, state.Score.Capped)
+	require.Equal(t, accountScoreErrorCap, state.Score.Score)
+	require.Equal(t, 7, state.EffectiveFactor)
+	require.True(t, shouldEscapeStickyForDynamicLoad(acc))
 }
 
 func TestDynamicLoadFactorRecoversWhenQuiet(t *testing.T) {

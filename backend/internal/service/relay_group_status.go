@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"math"
 	"sort"
 	"time"
 )
@@ -38,22 +39,27 @@ type RelayAccountStatus struct {
 	Until        *time.Time `json:"until,omitempty"`
 	ErrorMessage string     `json:"error_message,omitempty"`
 	Reason       string     `json:"reason,omitempty"`
+	// Score is the account score (0-100); Detail breaks it down for own accounts.
+	Score       float64       `json:"score"`
+	ScoreDetail *AccountScore `json:"score_detail,omitempty"`
 }
 
 type RelayGroupStatus struct {
-	ID               int64                `json:"id"`
-	Name             string               `json:"name"`
-	Description      string               `json:"description"`
-	Platform         string               `json:"platform"`
-	Kind             string               `json:"kind"`
-	Status           string               `json:"status"`
-	SubscriptionType string               `json:"subscription_type"`
-	RateMultiplier   float64              `json:"rate_multiplier"`
-	SupplierRate     float64              `json:"supplier_rate"`
-	Total            int                  `json:"total"`
-	Available        int                  `json:"available"`
-	Mine             int                  `json:"mine"`
-	Accounts         []RelayAccountStatus `json:"accounts"`
+	ID               int64   `json:"id"`
+	Name             string  `json:"name"`
+	Description      string  `json:"description"`
+	Platform         string  `json:"platform"`
+	Kind             string  `json:"kind"`
+	Status           string  `json:"status"`
+	SubscriptionType string  `json:"subscription_type"`
+	RateMultiplier   float64 `json:"rate_multiplier"`
+	SupplierRate     float64 `json:"supplier_rate"`
+	Total            int     `json:"total"`
+	Available        int     `json:"available"`
+	Mine             int     `json:"mine"`
+	// AvgScore averages the scores of the group's available accounts; nil when none is available.
+	AvgScore *float64             `json:"avg_score"`
+	Accounts []RelayAccountStatus `json:"accounts"`
 }
 
 // GroupStatus lists every group the user can call (own private groups first)
@@ -99,18 +105,27 @@ func buildRelayGroupStatus(g *Group, accounts []Account, userID int64, now time.
 		Kind: relayGroupKind(g), Status: g.Status, SubscriptionType: g.SubscriptionType,
 		RateMultiplier: g.RateMultiplier, SupplierRate: g.SupplierRate,
 		Accounts: make([]RelayAccountStatus, 0, len(accounts))}
+	var scoreSum float64
 	for j := range accounts {
 		a := &accounts[j]
 		row := relayAccountStatus(a, now)
+		score := a.Score()
+		row.Score = score.Score
 		if a.OwnerUserID != nil && *a.OwnerUserID == userID {
 			row.Mine, row.ID, row.Name = true, a.ID, a.Name
 			row.ErrorMessage, row.Reason = a.ErrorMessage, a.TempUnschedulableReason
+			row.ScoreDetail = &score
 			status.Mine++
 		}
 		if row.State == RelayAccountAvailable {
 			status.Available++
+			scoreSum += score.Score
 		}
 		status.Accounts = append(status.Accounts, row)
+	}
+	if status.Available > 0 {
+		avg := math.Round(scoreSum/float64(status.Available)*10) / 10
+		status.AvgScore = &avg
 	}
 	status.Total = len(status.Accounts)
 	return status

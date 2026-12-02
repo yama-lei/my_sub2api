@@ -204,6 +204,8 @@ func (s *FailoverState) HandleFailoverError(
 		return FailoverCanceled
 	}
 	s.LastFailoverErr = failoverErr
+	// The upstream failed this attempt: it counts against the account score.
+	service.ReportAccountHealthFailure(accountID)
 	if failoverErr == nil || !failoverErr.ShouldRetryNextAccount() {
 		return FailoverExhausted
 	}

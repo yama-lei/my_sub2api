@@ -17,6 +17,26 @@
             @create="showCreate = true"
           >
             <template #after>
+              <!-- Sort -->
+              <div class="flex items-center gap-1" data-testid="account-sort">
+                <select
+                  class="input h-9 w-auto py-1 pr-8 text-sm"
+                  :value="sortState.sort_by"
+                  :aria-label="t('admin.accounts.sort.label')"
+                  :title="t('admin.accounts.sort.label')"
+                  @change="applyToolbarSort(($event.target as HTMLSelectElement).value, sortState.sort_order)"
+                >
+                  <option v-for="opt in accountSortOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                </select>
+                <button
+                  type="button"
+                  class="btn btn-secondary px-2"
+                  :title="sortState.sort_order === 'asc' ? t('admin.accounts.sort.asc') : t('admin.accounts.sort.desc')"
+                  @click="applyToolbarSort(sortState.sort_by, sortState.sort_order === 'asc' ? 'desc' : 'asc')"
+                >
+                  <Icon name="chevronDown" size="sm" :class="['transition-transform', sortState.sort_order === 'asc' ? 'rotate-180' : '']" />
+                </button>
+              </div>
               <!-- Auto Refresh Dropdown -->
               <div class="relative" ref="autoRefreshDropdownRef">
                 <button
@@ -203,7 +223,7 @@
           default-sort-key="name"
           default-sort-order="asc"
           :sort-storage-key="ACCOUNT_SORT_STORAGE_KEY"
-          :estimate-row-height="156"
+          :estimate-row-height="120"
           :overscan="5"
           :virtualize-threshold="50"
         >
@@ -219,95 +239,164 @@
           <template #cell-select="{ row }">
             <input type="checkbox" :checked="isSelected(row.id)" @change="toggleSel(row.id)" class="rounded border-gray-300 text-primary-600 focus:ring-primary-500" />
           </template>
-          <template #cell-id="{ value }">
-            <span class="font-mono text-xs text-gray-500 dark:text-gray-400">#{{ value }}</span>
-          </template>
           <template #cell-name="{ row, value }">
-            <div class="flex flex-col">
-              <HelpTooltip
-                v-if="accountHomepageUrl(row)"
-                :content="accountHomepageUrl(row)"
-                width-class="w-max max-w-sm break-all"
-                class="-ml-1 self-start"
+            <div class="flex min-w-[15rem] max-w-[24rem] items-start gap-1.5">
+              <button
+                type="button"
+                class="mt-0.5 rounded p-0.5 text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-dark-700 dark:hover:text-gray-200"
+                :title="isRowExpanded(row.id) ? t('admin.accounts.collapseDetails') : t('admin.accounts.expandDetails')"
+                :aria-expanded="isRowExpanded(row.id)"
+                data-testid="account-row-expand"
+                @click.stop="toggleRowExpanded(row.id)"
               >
-                <template #trigger>
-                  <a
-                    :href="accountHomepageUrl(row)"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    class="border-b border-dotted border-gray-300 font-medium text-gray-900 dark:border-dark-600 dark:text-white"
+                <Icon name="chevronRight" size="xs" :class="['transition-transform', isRowExpanded(row.id) ? 'rotate-90' : '']" />
+              </button>
+              <div class="min-w-0 flex-1">
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <HelpTooltip
+                    v-if="accountHomepageUrl(row)"
+                    :content="accountHomepageUrl(row)"
+                    width-class="w-max max-w-sm break-all"
+                    class="-ml-1 min-w-0 self-start"
                   >
-                    {{ value }}
-                  </a>
-                </template>
-              </HelpTooltip>
-              <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
-              <span
-                v-if="accountDisplayEmail(row)"
-                class="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[200px]"
-                :title="accountDisplayEmail(row) + (row.parent_chatgpt_account_id ? ' · ' + row.parent_chatgpt_account_id : '')"
-              >
-                {{ accountDisplayEmail(row) }}
+                    <template #trigger>
+                      <a
+                        :href="accountHomepageUrl(row)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="truncate border-b border-dotted border-gray-300 font-medium text-gray-900 dark:border-dark-600 dark:text-white"
+                      >
+                        {{ value }}
+                      </a>
+                    </template>
+                  </HelpTooltip>
+                  <span v-else class="truncate font-medium text-gray-900 dark:text-white" :title="value">{{ value }}</span>
+                  <span class="shrink-0 font-mono text-[10px] text-gray-400 dark:text-dark-500">#{{ row.id }}</span>
+                </div>
+                <div
+                  v-if="accountDisplayEmail(row)"
+                  class="truncate text-xs text-gray-500 dark:text-gray-400"
+                  :title="accountDisplayEmail(row) + (row.parent_chatgpt_account_id ? ' · ' + row.parent_chatgpt_account_id : '')"
+                >
+                  {{ accountDisplayEmail(row) }}
+                </div>
+                <div class="mt-1 flex flex-wrap items-center gap-1">
+                  <PlatformTypeBadge :platform="row.platform" :type="row.type"
+                    :auth-mode="getOpenAIAuthMode(row)"
+                    :plan-type="getAccountPlanType(row)"
+                    :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
+                    :subscription-expires-at="row.credentials?.subscription_expires_at || row.parent_subscription_expires_at" />
+                  <span
+                    v-if="getAntigravityTierLabel(row)"
+                    :class="['inline-block rounded px-1.5 py-0.5 text-[10px] font-medium', getAntigravityTierClass(row)]"
+                  >
+                    {{ getAntigravityTierLabel(row) }}
+                  </span>
+                  <AccountStatusIndicator :account="row" @show-temp-unsched="handleShowTempUnsched" />
+                </div>
+                <div
+                  v-if="getOpenAICompactMeta(row)"
+                  :class="[
+                    'mt-0.5 inline-flex items-center gap-1.5 pl-0.5 text-[11px] font-medium leading-4',
+                    getOpenAICompactMeta(row)?.className
+                  ]"
+                  :title="getOpenAICompactTitle(row)"
+                >
+                  <span :class="['h-1.5 w-1.5 rounded-full', getOpenAICompactMeta(row)?.dotClass]" />
+                  <span>{{ getOpenAICompactMeta(row)?.label }}</span>
+                </div>
+                <dl
+                  v-if="isRowExpanded(row.id)"
+                  class="mt-2 grid grid-cols-[auto,minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-lg bg-gray-50 p-2.5 text-xs dark:bg-dark-800"
+                  data-testid="account-row-details"
+                >
+                  <dt class="text-gray-500 dark:text-dark-400">{{ t('admin.accounts.columns.proxy') }}</dt>
+                  <dd class="flex min-w-0 flex-col gap-1 text-gray-700 dark:text-gray-300">
+                    <span v-if="row.proxy" class="truncate">
+                      {{ row.proxy.name }}<span v-if="row.proxy.country_code" class="text-gray-500"> ({{ row.proxy.country_code }})</span>
+                    </span>
+                    <span v-else class="text-gray-400 dark:text-dark-500">-</span>
+                    <span v-if="row.proxy && row.proxy.expires_at" class="flex items-center gap-1.5">
+                      <span>{{ formatDateTime(row.proxy.expires_at) }}</span>
+                      <span :class="proxyExpiryBadge(row.proxy)">{{ proxyExpiryText(row.proxy) }}</span>
+                    </span>
+                    <span v-if="row.proxy_fallback_origin_id" class="flex items-center gap-1">
+                      <span class="inline-flex items-center rounded bg-yellow-100 px-1.5 py-0.5 font-medium text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200" :title="t('admin.accounts.fallbackActiveTip', { origin: row.proxy_fallback_origin_name })">
+                        {{ t('admin.accounts.fallbackActive') }}
+                      </span>
+                      <button class="rounded border border-gray-300 px-1.5 py-0.5 text-gray-600 hover:bg-gray-100 dark:border-dark-600 dark:text-gray-300 dark:hover:bg-dark-700" @click="onRevertFallback(row)">{{ t('admin.accounts.revertProxy') }}</button>
+                    </span>
+                  </dd>
+                  <dt class="flex items-center gap-0.5 text-gray-500 dark:text-dark-400">
+                    {{ t('admin.accounts.columns.upstreamBillingRate') }}
+                    <HelpTooltip :content="t('admin.accounts.upstreamBilling.trustWarning')" width-class="w-80" />
+                  </dt>
+                  <dd class="min-w-0">
+                    <UpstreamBillingRateCell
+                      :account="row"
+                      :global-probe-enabled="upstreamBillingProbeGloballyEnabled"
+                      :now="upstreamBillingNow"
+                      :probing="probingUpstreamBilling.has(row.id)"
+                      @probe="handleProbeUpstreamBilling(row)"
+                    />
+                  </dd>
+                  <dt class="text-gray-500 dark:text-dark-400">{{ t('admin.accounts.columns.lastUsed') }}</dt>
+                  <dd class="text-gray-700 dark:text-gray-300">{{ formatRelativeTime(row.last_used_at) }}</dd>
+                  <dt class="text-gray-500 dark:text-dark-400">{{ t('admin.accounts.columns.createdAt') }}</dt>
+                  <dd class="text-gray-700 dark:text-gray-300">{{ formatDateTime(row.created_at) }}</dd>
+                  <dt class="text-gray-500 dark:text-dark-400">{{ t('admin.accounts.columns.expiresAt') }}</dt>
+                  <dd class="flex flex-wrap items-center gap-1 text-gray-700 dark:text-gray-300">
+                    <span>{{ formatExpiresAt(row.expires_at) }}</span>
+                    <span
+                      v-if="isExpired(row.expires_at)"
+                      class="inline-flex items-center rounded-md bg-amber-100 px-1.5 py-0.5 font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
+                    >
+                      {{ t('admin.accounts.expired') }}
+                    </span>
+                    <span
+                      v-if="row.auto_pause_on_expired && row.expires_at"
+                      class="inline-flex items-center rounded-md bg-emerald-100 px-1.5 py-0.5 font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
+                    >
+                      {{ t('admin.accounts.autoPauseOnExpired') }}
+                    </span>
+                  </dd>
+                  <template v-if="getSchedulerScoreRows(row).length">
+                    <dt class="text-gray-500 dark:text-dark-400">{{ t('admin.accounts.columns.schedulerScore') }}</dt>
+                    <dd class="flex flex-col gap-0.5 font-mono text-[11px]">
+                      <span v-for="score in getSchedulerScoreRows(row)" :key="String(score.group_id)" class="truncate">
+                        {{ formatSchedulerScoreGroup(score) }} / {{ formatSchedulerScore(score.base_score) }} / {{ formatStickySchedulerScore(score) }}
+                      </span>
+                    </dd>
+                  </template>
+                  <dt class="text-gray-500 dark:text-dark-400">{{ t('admin.accounts.columns.notes') }}</dt>
+                  <dd class="whitespace-pre-wrap break-words text-gray-700 dark:text-gray-300">{{ row.notes || '-' }}</dd>
+                </dl>
+              </div>
+            </div>
+          </template>
+          <template #header-score="{ column }">
+            <div class="flex items-center">
+              <span>{{ column.label }}</span>
+              <span @click.stop>
+                <HelpTooltip :content="t('admin.accounts.score.hint')" width-class="w-80" />
               </span>
             </div>
           </template>
-          <template #cell-notes="{ value }">
-            <span v-if="value" :title="value" class="block max-w-xs truncate text-sm text-gray-600 dark:text-gray-300">{{ value }}</span>
-            <span v-else class="text-sm text-gray-400 dark:text-dark-500">-</span>
-          </template>
-          <template #cell-platform_type="{ row }">
-            <div class="flex min-w-0 flex-col gap-1">
-              <div class="flex flex-wrap items-center gap-1">
-                <PlatformTypeBadge :platform="row.platform" :type="row.type"
-                  :auth-mode="getOpenAIAuthMode(row)"
-                  :plan-type="getAccountPlanType(row)"
-                  :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
-                  :subscription-expires-at="row.credentials?.subscription_expires_at || row.parent_subscription_expires_at" />
-                <span
-                  v-if="getAntigravityTierLabel(row)"
-                  :class="['inline-block rounded px-1.5 py-0.5 text-[10px] font-medium', getAntigravityTierClass(row)]"
-                >
-                  {{ getAntigravityTierLabel(row) }}
-                </span>
-              </div>
-              <div
-                v-if="getOpenAICompactMeta(row)"
-                :class="[
-                  'inline-flex items-center gap-1.5 pl-0.5 text-[11px] font-medium leading-4',
-                  getOpenAICompactMeta(row)?.className
-                ]"
-                :title="getOpenAICompactTitle(row)"
-              >
-                <span :class="['h-1.5 w-1.5 rounded-full', getOpenAICompactMeta(row)?.dotClass]" />
-                <span>{{ getOpenAICompactMeta(row)?.label }}</span>
-              </div>
+          <template #cell-score="{ row }">
+            <div class="flex flex-col gap-1.5">
+              <AccountScoreCell :score="row.quality_score" />
+              <AccountQualityCell :metrics="qualityByAccountId[String(row.id)] ?? null" />
             </div>
           </template>
-          <template #cell-capacity="{ row }">
-            <AccountCapacityCell :account="row" />
-          </template>
-          <template #cell-status="{ row }">
-            <div class="flex items-center gap-1.5">
-              <AccountStatusIndicator :account="row" @show-temp-unsched="handleShowTempUnsched" />
-            </div>
-          </template>
-          <template #cell-schedulable="{ row }">
-            <button @click="handleToggleSchedulable(row)" :disabled="togglingSchedulable === row.id" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
-              <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
-            </button>
-          </template>
-          <template #cell-today_stats="{ row }">
+          <template #cell-today_cost="{ row }">
             <AccountTodayStatsCell
               :stats="todayStatsByAccountId[String(row.id)] ?? null"
               :loading="todayStatsLoading"
               :error="todayStatsError"
             />
           </template>
-          <template #cell-quality="{ row }">
-            <AccountQualityCell :metrics="qualityByAccountId[String(row.id)] ?? null" />
-          </template>
           <template #cell-groups="{ row }">
-            <AccountGroupsCell :groups="accountGroupsForRow(row)" :max-display="4" />
+            <AccountGroupsCell :groups="accountGroupsForRow(row)" :max-display="3" />
           </template>
           <template #header-usage="{ column }">
             <div class="flex items-center">
@@ -329,64 +418,40 @@
               @usage-loaded="handleAccountUsageLoaded(row.id, $event)"
             />
           </template>
-          <template #cell-proxy="{ row }">
-            <div class="flex flex-col gap-1">
-              <div v-if="row.proxy" class="flex items-center gap-2">
-                <span class="text-sm text-gray-700 dark:text-gray-300">{{ row.proxy.name }}</span>
-                <span v-if="row.proxy.country_code" class="text-xs text-gray-500 dark:text-gray-400">
-                  ({{ row.proxy.country_code }})
+          <template #cell-scheduling="{ row }">
+            <div class="flex min-w-[8.5rem] flex-col gap-1.5">
+              <div class="flex items-center gap-2">
+                <button @click="handleToggleSchedulable(row)" :disabled="togglingSchedulable === row.id" class="relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 dark:focus:ring-offset-dark-800" :class="[row.schedulable ? 'bg-primary-500 hover:bg-primary-600' : 'bg-gray-200 hover:bg-gray-300 dark:bg-dark-600 dark:hover:bg-dark-500']" :title="row.schedulable ? t('admin.accounts.schedulableEnabled') : t('admin.accounts.schedulableDisabled')">
+                  <span class="pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out" :class="[row.schedulable ? 'translate-x-4' : 'translate-x-0']" />
+                </button>
+                <AccountPriorityCell
+                  :account="row"
+                  @updated="handleAccountUpdated"
+                  @error="(message: string) => appStore.showError(message)"
+                />
+              </div>
+              <div class="flex items-center gap-2 text-xs">
+                <span
+                  class="inline-flex items-center gap-1 font-mono text-gray-700 dark:text-gray-300"
+                  :title="t('admin.accounts.columns.billingRateMultiplier')"
+                >
+                  {{ formatMultiplier(row.rate_multiplier ?? 1) }}x
+                  <span
+                    v-if="row.extra?.upstream_billing_rate_sync_enabled === true"
+                    class="inline-flex cursor-help text-emerald-600 dark:text-emerald-400"
+                    :aria-label="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
+                    :title="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
+                    data-testid="account-rate-sync-indicator"
+                  >
+                    <Icon name="sync" size="xs" />
+                  </span>
+                </span>
+                <span v-if="row.proxy" class="max-w-[6rem] truncate text-gray-500 dark:text-dark-400" :title="row.proxy.name">
+                  · {{ row.proxy.name }}
                 </span>
               </div>
-              <span v-else class="text-sm text-gray-400 dark:text-dark-500">-</span>
-              <div v-if="row.proxy && row.proxy.expires_at" class="flex items-center gap-2 text-xs">
-                <span class="text-gray-600 dark:text-gray-300">{{ formatDateTime(row.proxy.expires_at) }}</span>
-                <span :class="proxyExpiryBadge(row.proxy)">{{ proxyExpiryText(row.proxy) }}</span>
-              </div>
-              <div v-if="row.proxy_fallback_origin_id" class="flex items-center gap-1">
-                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200" :title="t('admin.accounts.fallbackActiveTip', { origin: row.proxy_fallback_origin_name })">
-                  {{ t('admin.accounts.fallbackActive') }}
-                </span>
-                <button class="text-xs px-1.5 py-0.5 rounded border border-gray-300 dark:border-dark-600 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-dark-700" @click="onRevertFallback(row)">{{ t('admin.accounts.revertProxy') }}</button>
-              </div>
+              <AccountCapacityCell :account="row" />
             </div>
-          </template>
-          <template #cell-rate_multiplier="{ row }">
-            <span class="inline-flex items-center gap-1 text-sm font-mono text-gray-700 dark:text-gray-300">
-              <span>{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
-              <span
-                v-if="row.extra?.upstream_billing_rate_sync_enabled === true"
-                class="inline-flex cursor-help text-emerald-600 dark:text-emerald-400"
-                :aria-label="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
-                :title="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
-                data-testid="account-rate-sync-indicator"
-              >
-                <Icon name="sync" size="xs" />
-              </span>
-            </span>
-          </template>
-          <template #header-upstream_billing_rate="{ column }">
-            <div class="flex items-center gap-1">
-              <span>{{ column.label }}</span>
-              <span @click.stop>
-                <HelpTooltip :content="t('admin.accounts.upstreamBilling.trustWarning')" width-class="w-80" />
-              </span>
-            </div>
-          </template>
-          <template #cell-upstream_billing_rate="{ row }">
-            <UpstreamBillingRateCell
-              :account="row"
-              :global-probe-enabled="upstreamBillingProbeGloballyEnabled"
-              :now="upstreamBillingNow"
-              :probing="probingUpstreamBilling.has(row.id)"
-              @probe="handleProbeUpstreamBilling(row)"
-            />
-          </template>
-          <template #cell-priority="{ row }">
-            <AccountPriorityCell
-              :account="row"
-              @updated="handleAccountUpdated"
-              @error="(message: string) => appStore.showError(message)"
-            />
           </template>
           <template #header-scheduler_score="{ column }">
             <div class="flex items-center">
@@ -411,44 +476,24 @@
             </div>
             <span v-else class="text-sm text-gray-400 dark:text-dark-500">-</span>
           </template>
-          <template #cell-last_used_at="{ value }">
-            <span class="text-sm text-gray-500 dark:text-dark-400">{{ formatRelativeTime(value) }}</span>
-          </template>
-          <template #cell-created_at="{ value }">
-            <span class="text-sm text-gray-500 dark:text-dark-400">{{ formatDateTime(value) }}</span>
-          </template>
-          <template #cell-expires_at="{ row, value }">
-            <div class="flex flex-col items-start gap-1">
-              <span class="text-sm text-gray-500 dark:text-dark-400">{{ formatExpiresAt(value) }}</span>
-              <div v-if="isExpired(value) || (row.auto_pause_on_expired && value)" class="flex items-center gap-1">
-                <span
-                  v-if="isExpired(value)"
-                  class="inline-flex items-center rounded-md bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/30 dark:text-amber-300"
-                >
-                  {{ t('admin.accounts.expired') }}
-                </span>
-                <span
-                  v-if="row.auto_pause_on_expired && value"
-                  class="inline-flex items-center rounded-md bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
-                >
-                  {{ t('admin.accounts.autoPauseOnExpired') }}
-                </span>
-              </div>
-            </div>
-          </template>
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
-              <button @click="handleEdit(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400">
-                <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0115.75 21H5.25A2.25 2.25 0 013 18.75V8.25A2.25 2.25 0 015.25 6H10" /></svg>
-                <span class="text-xs">{{ t('common.edit') }}</span>
+            <div class="flex items-center gap-0.5">
+              <button
+                @click="handleEdit(row)"
+                class="rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
+                :title="t('common.edit')"
+                :aria-label="t('common.edit')"
+              >
+                <Icon name="edit" size="sm" />
               </button>
-              <button @click="handleDelete(row)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20 dark:hover:text-red-400">
-                <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" /></svg>
-                <span class="text-xs">{{ t('common.delete') }}</span>
-              </button>
-              <button @click="openMenu(row, $event)" class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-dark-700 dark:hover:text-white">
-                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0zM12.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0zM18.75 12a.75.75 0 11-1.5 0 .75.75 0 011.5 0z" /></svg>
-                <span class="text-xs">{{ t('common.more') }}</span>
+              <button
+                @click="openMenu(row, $event)"
+                class="rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-900 dark:hover:bg-dark-700 dark:hover:text-white"
+                :title="t('common.more')"
+                :aria-label="t('common.more')"
+                data-testid="account-row-more"
+              >
+                <Icon name="more" size="sm" />
               </button>
             </div>
           </template>
@@ -463,7 +508,7 @@
     <AccountTestModal :show="showTest" :account="testingAcc" @close="closeTestModal" />
     <AccountStatsModal :show="showStats" :account="statsAcc" @close="closeStatsModal" />
     <ScheduledTestsPanel :show="showSchedulePanel" :account-id="scheduleAcc?.id ?? null" :model-options="scheduleModelOptions" @close="closeSchedulePanel" />
-    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
+    <AccountActionMenu :show="menu.show" :account="menu.acc" :anchor-rect="menu.anchorRect" @close="menu.show = false" @delete="handleDelete" @test="handleTest" @stats="handleViewStats" @schedule="handleSchedule" @duplicate="handleDuplicateAccount" @reauth="handleReAuth" @refresh-token="handleRefresh" @recover-state="handleRecoverState" @reset-quota="handleResetQuota" @set-privacy="handleSetPrivacy" @create-spark-shadow="handleCreateSparkShadow" />
     <SyncFromCrsModal :show="showSync" @close="showSync = false" @synced="reload" />
     <ImportDataModal :show="showImportData" @close="showImportData = false" @imported="handleDataImported" />
     <BulkEditAccountModal
@@ -526,6 +571,7 @@ import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
 import AccountQualityCell from '@/components/account/AccountQualityCell.vue'
+import AccountScoreCell from '@/components/account/AccountScoreCell.vue'
 import type { AccountQualityMetrics } from '@/api/admin/accounts'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
 import AccountCapacityCell from '@/components/account/AccountCapacityCell.vue'
@@ -653,8 +699,9 @@ const accountToolsDropdownStyle = computed(() => ({
   width: `${accountToolsDropdownPosition.width}px`
 }))
 const hiddenColumns = reactive<Set<string>>(new Set())
-const DEFAULT_HIDDEN_COLUMNS = ['today_stats', 'proxy', 'notes', 'scheduler_score', 'rate_multiplier']
-const HIDDEN_COLUMNS_KEY = 'account-hidden-columns'
+const DEFAULT_HIDDEN_COLUMNS = ['scheduler_score']
+// v2: compact layout with merged columns; old saved layouts no longer apply.
+const HIDDEN_COLUMNS_KEY = 'account-hidden-columns-v2'
 // One-time migration: hide scheduler score for existing admins too, because showing it opt-ins to heavy backend scoring.
 const HIDDEN_COLUMNS_VERSION_KEY = 'account-hidden-columns-version'
 const HIDDEN_COLUMNS_CURRENT_VERSION = 'scheduler-score-hidden-by-default'
@@ -694,6 +741,9 @@ type AccountSortState = {
 const ACCOUNT_SORTABLE_KEYS = new Set([
   'id',
   'name',
+  'score',
+  'today_cost',
+  'today_requests',
   'status',
   'schedulable',
   'priority',
@@ -720,6 +770,28 @@ const loadInitialAccountSortState = (): AccountSortState => {
   }
 }
 const sortState = reactive<AccountSortState>(loadInitialAccountSortState())
+const accountSortOptions = computed(() => [
+  { value: 'name', label: t('admin.accounts.sort.name') },
+  { value: 'score', label: t('admin.accounts.sort.score') },
+  { value: 'today_cost', label: t('admin.accounts.sort.todayCost') },
+  { value: 'today_requests', label: t('admin.accounts.sort.todayRequests') },
+  { value: 'priority', label: t('admin.accounts.sort.priority') },
+  { value: 'status', label: t('admin.accounts.sort.status') },
+  { value: 'last_used_at', label: t('admin.accounts.sort.lastUsed') },
+  { value: 'created_at', label: t('admin.accounts.sort.createdAt') },
+  { value: 'expires_at', label: t('admin.accounts.sort.expiresAt') },
+  { value: 'rate_multiplier', label: t('admin.accounts.sort.rateMultiplier') },
+  { value: 'upstream_billing_rate', label: t('admin.accounts.sort.upstreamRate') },
+  { value: 'id', label: t('admin.accounts.sort.id') }
+])
+
+// Expanded rows show proxy, upstream billing, dates and notes.
+const expandedRows = reactive<Set<number>>(new Set())
+const isRowExpanded = (id: number) => expandedRows.has(id)
+const toggleRowExpanded = (id: number) => {
+  if (expandedRows.has(id)) expandedRows.delete(id)
+  else expandedRows.add(id)
+}
 
 // Auto refresh settings
 const showAutoRefreshDropdown = ref(false)
@@ -909,7 +981,7 @@ let qualityFetchedKey = ''
 let qualityReqSeq = 0
 
 const refreshQualityBatch = async (force = false) => {
-  if (hiddenColumns.has('quality')) return
+  if (hiddenColumns.has('score')) return
   const accountIDs = accounts.value.map(account => account.id)
   const key = accountIDs.join(',')
   if (!force && key === qualityFetchedKey && Date.now() - qualityFetchedAt < QUALITY_REFRESH_MIN_INTERVAL_MS) return
@@ -932,10 +1004,10 @@ const refreshQualityBatch = async (force = false) => {
 const refreshTodayStatsBatch = async () => {
   void refreshQualityBatch()
   // Why this checks both columns:
-  // - today_stats column shows dedicated today's metrics.
+  // - today_cost column shows dedicated today's metrics.
   // - usage column also embeds today's stats for Key/Bedrock rows.
   // So we only skip fetching when BOTH columns are hidden.
-  if (hiddenColumns.has('today_stats') && hiddenColumns.has('usage')) {
+  if (hiddenColumns.has('today_cost') && hiddenColumns.has('usage')) {
     todayStatsLoading.value = false
     todayStatsError.value = null
     return
@@ -1030,6 +1102,7 @@ const loadSavedColumns = () => {
       DEFAULT_HIDDEN_COLUMNS.forEach(key => {
         hiddenColumns.add(key)
       })
+      localStorage.setItem(HIDDEN_COLUMNS_KEY, JSON.stringify([...hiddenColumns]))
       localStorage.setItem(HIDDEN_COLUMNS_VERSION_KEY, HIDDEN_COLUMNS_CURRENT_VERSION)
     }
   } catch (e) {
@@ -1111,10 +1184,10 @@ const toggleColumn = (key: string) => {
     hiddenColumns.add(key)
   }
   saveColumnsToStorage()
-  if (key === 'quality' && wasHidden) {
+  if (key === 'score' && wasHidden) {
     void refreshQualityBatch(true)
   }
-  if ((key === 'today_stats' || key === 'usage') && wasHidden) {
+  if ((key === 'today_cost' || key === 'usage') && wasHidden) {
     refreshTodayStatsBatch().catch((error) => {
       console.error('Failed to load account today stats after showing column:', error)
     })
@@ -1396,6 +1469,11 @@ const handlePageSizeChange = (size: number) => {
 const handleSort = (key: string, order: AccountSortOrder) => {
   sortState.sort_by = key
   sortState.sort_order = order
+  try {
+    localStorage.setItem(ACCOUNT_SORT_STORAGE_KEY, JSON.stringify({ key, order }))
+  } catch {
+    // ignore storage failures
+  }
   const requestParams = params as any
   requestParams.sort_by = key
   requestParams.sort_order = order
@@ -1405,6 +1483,12 @@ const handleSort = (key: string, order: AccountSortOrder) => {
   resetAutoRefreshCache()
   pendingTodayStatsRefresh.value = true
   load()
+}
+
+// Sort chosen from the toolbar, which also covers keys without a column.
+const applyToolbarSort = (key: string, order: AccountSortOrder) => {
+  dataTableRef.value?.setSort?.(key, order)
+  handleSort(key, order)
 }
 
 watch(loading, (isLoading, wasLoading) => {
@@ -1859,34 +1943,23 @@ function getAntigravityTierClass(row: any): string {
   }
 }
 
-// All available columns
+// All available columns. Rarely needed fields live in the row's expandable
+// details instead of their own columns.
 const allColumns = computed(() => {
   const c = [
     { key: 'select', label: '', sortable: false },
-    { key: 'name', label: t('admin.accounts.columns.name'), sortable: true },
-    { key: 'id', label: t('admin.accounts.columns.id'), sortable: true },
-    { key: 'platform_type', label: t('admin.accounts.columns.platformType'), sortable: false },
-    { key: 'capacity', label: t('admin.accounts.columns.capacity'), sortable: false },
-    { key: 'status', label: t('admin.accounts.columns.status'), sortable: true },
-    { key: 'schedulable', label: t('admin.accounts.columns.schedulable'), sortable: true },
-    { key: 'today_stats', label: t('admin.accounts.columns.todayStats'), sortable: false },
-    { key: 'quality', label: t('admin.accounts.quality.column'), sortable: false }
+    { key: 'name', label: t('admin.accounts.columns.account'), sortable: true },
+    { key: 'score', label: t('admin.accounts.columns.score'), sortable: true },
+    { key: 'today_cost', label: t('admin.accounts.columns.todayStats'), sortable: true },
+    { key: 'usage', label: t('admin.accounts.columns.usageWindows'), sortable: false }
   ]
   if (!authStore.isSimpleMode) {
     c.push({ key: 'groups', label: t('admin.accounts.columns.groups'), sortable: false })
   }
-  c.push({ key: 'usage', label: t('admin.accounts.columns.usageWindows'), sortable: false })
   c.push(
-    { key: 'proxy', label: t('admin.accounts.columns.proxy'), sortable: false },
-    { key: 'priority', label: t('admin.accounts.columns.priority'), sortable: true },
+    { key: 'scheduling', label: t('admin.accounts.columns.scheduling'), sortable: false },
     { key: 'scheduler_score', label: t('admin.accounts.columns.schedulerScore'), sortable: false },
-    { key: 'rate_multiplier', label: t('admin.accounts.columns.billingRateMultiplier'), sortable: true },
-    { key: 'upstream_billing_rate', label: t('admin.accounts.columns.upstreamBillingRate'), sortable: true },
-    { key: 'last_used_at', label: t('admin.accounts.columns.lastUsed'), sortable: true },
-    { key: 'created_at', label: t('admin.accounts.columns.createdAt'), sortable: true },
-    { key: 'expires_at', label: t('admin.accounts.columns.expiresAt'), sortable: true },
-    { key: 'notes', label: t('admin.accounts.columns.notes'), sortable: false },
-    { key: 'actions', label: t('admin.accounts.columns.actions'), sortable: false }
+    { key: 'actions', label: '', sortable: false }
   )
   return c
 })

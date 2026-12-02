@@ -108,7 +108,34 @@ export default {
         failed: '更新优先级失败'
       },
       groupCountTotal: '共 {count} 个分组',
+      expandDetails: '展开详情',
+      collapseDetails: '收起详情',
+      sort: {
+        label: '排序方式',
+        asc: '升序',
+        desc: '降序',
+        name: '按名称',
+        score: '按评分',
+        todayCost: '按今日费用',
+        todayRequests: '按今日请求数',
+        priority: '按优先级',
+        status: '按状态',
+        lastUsed: '按最近使用',
+        createdAt: '按创建时间',
+        expiresAt: '按过期时间',
+        rateMultiplier: '按账号倍率',
+        upstreamRate: '按上游声明倍率',
+        id: '按账号ID'
+      },
+      score: {
+        capped: '封顶',
+        hint: '账号评分 0-100，初始 90。由短期调用质量（首字延迟/失败率，50%）、24 小时历史（30%）和同分组相对表现（20%）组成，样本越少越接近 90。90 分对应 1.0 倍负载系数，最高 1.1 倍。下方小字依次为 短期 / 长期 / 相对 分项。',
+        tooltip: '评分 {score}（短期 {short} / 长期 {long} / 相对 {relative}，有效样本 {samples}）'
+      },
       columns: {
+        account: '账号',
+        score: '评分',
+        scheduling: '调度',
         name: '名称',
         id: '账号ID',
         platformType: '平台/类型',
@@ -142,7 +169,7 @@ export default {
       quality: {
         dynamicLoad: {
           title: '动态负载因子',
-          hint: '按最近首字延迟（TTFT）与失败率自动缩放负载因子：质量下降时少分配新会话，恢复后逐步回升（约 10 分钟时间常数）。',
+          hint: '按账号评分缩放负载因子：评分 90 对应 1.0 倍，最高 1.1 倍，最低为下方的最低比例。评分综合短期 TTFT/失败率、24 小时历史和同组相对表现，质量下降时少分配新会话，恢复后逐步回升（约 10 分钟时间常数）。',
           enabled: '启用动态负载因子',
           ttftGood: 'TTFT 健康阈值 (ms)',
           ttftGoodHint: '平均 TTFT 不高于此值视为完全健康',
@@ -153,9 +180,10 @@ export default {
           minRatio: '最低比例 (%)',
           minRatioHint: '有效负载因子不低于 基础负载因子 × 此比例',
           stickyEscape: '粘性会话迁移阈值 (%)',
-          stickyEscapeHint: '健康度低于此值时，已有会话也迁移到其他账号；0 表示不迁移',
+          stickyEscapeHint: '账号评分低于此值（按百分制）时，已有会话也迁移到其他账号；0 表示不迁移',
           live: '当前状态（本实例内存）',
-          health: '健康度',
+          score: '账号评分（短期 / 长期 / 相对）',
+          health: '短期健康度',
           effective: '有效负载因子',
           ewmaTTFT: 'TTFT 均值',
           errorRate: '失败率',

@@ -49,6 +49,11 @@
           </button>
         </div>
         <input v-model="search" type="search" class="input w-full sm:w-64" :placeholder="t('relay.status.search')" />
+        <select v-model="sortBy" class="input w-auto" :aria-label="t('relay.status.sort.label')">
+          <option value="default">{{ t('relay.status.sort.default') }}</option>
+          <option value="score">{{ t('relay.status.sort.score') }}</option>
+          <option value="available">{{ t('relay.status.sort.available') }}</option>
+        </select>
       </div>
 
       <EmptyState v-if="loaded && !visibleGroups.length" :title="t('relay.status.empty')" description="" />
@@ -78,8 +83,16 @@
               <span :class="['flex items-center gap-1.5 font-medium', HEALTH_TEXT[health(group)]]">
                 <span :class="['h-2 w-2 rounded-full', HEALTH_DOT[health(group)]]" />{{ t(`relay.status.health.${health(group)}`) }}
               </span>
-              <span class="text-gray-500">
-                {{ t('relay.status.available', { available: group.available, total: group.total }) }}<template v-if="group.mine"> · {{ t('relay.status.mineCount', { count: group.mine }) }}</template>
+              <span class="flex items-center gap-2 text-gray-500">
+                <span>{{ t('relay.status.available', { available: group.available, total: group.total }) }}<template v-if="group.mine"> · {{ t('relay.status.mineCount', { count: group.mine }) }}</template></span>
+                <span
+                  v-if="group.avg_score != null"
+                  :class="['rounded-md px-1.5 py-0.5 text-xs font-semibold', SCORE_BADGE[scoreTone(group.avg_score)]]"
+                  :title="t('relay.status.score.avgHint')"
+                  data-test="group-avg-score"
+                >
+                  {{ t('relay.status.score.avg', { score: group.avg_score.toFixed(0) }) }}
+                </span>
               </span>
             </div>
             <div class="mt-2 flex h-2 overflow-hidden rounded-full bg-gray-100 dark:bg-dark-700">
@@ -120,10 +133,27 @@
                   <span class="text-xs text-gray-400">{{ account.type }}</span>
                 </div>
                 <div class="flex shrink-0 items-center gap-2">
+                  <span
+                    v-if="typeof account.score === 'number'"
+                    class="flex items-center gap-1.5"
+                    :title="t('relay.status.score.hint')"
+                    data-test="account-score"
+                  >
+                    <span class="h-1.5 w-12 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-700">
+                      <span class="block h-full rounded-full" :class="SCORE_BAR[scoreTone(account.score)]" :style="{ width: `${Math.max(2, Math.min(100, account.score))}%` }" />
+                    </span>
+                    <span :class="['w-7 text-right font-mono text-xs font-semibold', SCORE_TEXT[scoreTone(account.score)]]">{{ account.score.toFixed(0) }}</span>
+                  </span>
                   <span v-if="account.until" class="text-xs text-gray-500">{{ t('relay.status.until', { time: formatTime(account.until) }) }}</span>
                   <span :class="['badge', STATE_BADGE[account.state]]">{{ t(`relay.status.states.${account.state}`) }}</span>
                 </div>
               </div>
+              <p v-if="account.mine && account.score_detail" class="mt-1 flex flex-wrap gap-x-3 text-xs text-gray-500" data-test="account-score-detail">
+                <span>{{ t('relay.status.score.short') }} {{ formatPart(account.score_detail.short) }}</span>
+                <span>{{ t('relay.status.score.long') }} {{ formatPart(account.score_detail.long) }}</span>
+                <span>{{ t('relay.status.score.relative') }} {{ formatPart(account.score_detail.relative) }}</span>
+                <span v-if="account.score_detail.capped" class="text-red-600 dark:text-red-400">{{ t('relay.status.score.capped') }}</span>
+              </p>
               <p v-if="account.error_message || account.reason" class="mt-1 break-words text-xs text-red-600 dark:text-red-400">
                 {{ account.error_message || account.reason }}
               </p>
@@ -145,6 +175,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { relayApi, type RelayAccountState, type RelayGroupStatus } from '@/api/relay'
 import { useAppStore } from '@/stores/app'
 import type { GroupPlatform } from '@/types'
+import { scoreTone } from '@/components/account/AccountScoreCell.vue'
 
 type Kind = RelayGroupStatus['kind']
 type Health = 'healthy' | 'degraded' | 'down' | 'empty'
@@ -164,6 +195,18 @@ const HEALTH_TEXT: Record<Health, string> = {
   healthy: 'text-emerald-600 dark:text-emerald-400', degraded: 'text-amber-600 dark:text-amber-400',
   down: 'text-red-600 dark:text-red-400', empty: 'text-gray-500'
 }
+type Tone = ReturnType<typeof scoreTone>
+const SCORE_TEXT: Record<Tone, string> = {
+  good: 'text-emerald-600 dark:text-emerald-400', ok: 'text-gray-700 dark:text-gray-200',
+  warn: 'text-amber-600 dark:text-amber-400', bad: 'text-red-600 dark:text-red-400'
+}
+const SCORE_BAR: Record<Tone, string> = { good: 'bg-emerald-500', ok: 'bg-primary-500', warn: 'bg-amber-500', bad: 'bg-red-500' }
+const SCORE_BADGE: Record<Tone, string> = {
+  good: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300',
+  ok: 'bg-gray-100 text-gray-700 dark:bg-dark-700 dark:text-gray-200',
+  warn: 'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300',
+  bad: 'bg-red-50 text-red-700 dark:bg-red-900/30 dark:text-red-300'
+}
 const healthLevels: Health[] = ['healthy', 'degraded', 'down', 'empty']
 const kindFilters: ('all' | Kind)[] = ['all', 'private', 'public_relay', 'standard']
 
@@ -176,6 +219,7 @@ const kindFilter = ref<'all' | Kind>('all')
 const healthFilter = ref<Health | null>(null)
 const search = ref('')
 const expanded = ref(new Set<number>())
+const sortBy = ref<'default' | 'score' | 'available'>('default')
 
 const health = (group: RelayGroupStatus): Health => {
   if (!group.total) return 'empty'
@@ -189,11 +233,14 @@ const healthCounts = computed(() => {
 })
 const visibleGroups = computed(() => {
   const query = search.value.trim().toLowerCase()
-  return groups.value.filter(group =>
+  const list = groups.value.filter(group =>
     (kindFilter.value === 'all' || group.kind === kindFilter.value) &&
     (!healthFilter.value || health(group) === healthFilter.value) &&
     (!query || groupName(group).toLowerCase().includes(query))
   )
+  if (sortBy.value === 'score') return [...list].sort((a, b) => (b.avg_score ?? -1) - (a.avg_score ?? -1))
+  if (sortBy.value === 'available') return [...list].sort((a, b) => b.available - a.available)
+  return list
 })
 
 function groupName(group: RelayGroupStatus) {
@@ -222,6 +269,9 @@ function toggle(id: number) {
   expanded.value = next
 }
 const formatTime = (value: string) => new Date(value).toLocaleString()
+const formatPart = (value?: number | null) =>
+  typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 100).toString() : '-'
+
 
 async function load() {
   if (loading.value) return

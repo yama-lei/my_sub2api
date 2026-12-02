@@ -941,7 +941,15 @@ watch(
   { flush: 'post' }
 )
 
+// setSort syncs the header indicator with a sort chosen outside the table;
+// keys without a sortable column clear the indicator.
+const setSort = (key: string, order: 'asc' | 'desc') => {
+  sortKey.value = normalizeSortKey(key)
+  sortOrder.value = normalizeSortOrder(order)
+}
+
 defineExpose({
+  setSort,
   virtualizer: rowVirtualizer,
   shouldVirtualize,
   sortedData,

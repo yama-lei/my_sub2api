@@ -1,3 +1,4 @@
+import type { AccountScore } from '@/types'
 import { apiClient } from './client'
 import type { Account, Group } from '@/types'
 
@@ -37,6 +38,10 @@ export interface RelayAccountStatus {
   until?: string
   error_message?: string
   reason?: string
+  /** Account score 0-100 (prior 90). */
+  score: number
+  /** Breakdown; only present for the viewer's own accounts. */
+  score_detail?: AccountScore | null
 }
 
 export interface RelayGroupStatus {
@@ -52,6 +57,8 @@ export interface RelayGroupStatus {
   total: number
   available: number
   mine: number
+  /** Average score of the available accounts; null when none is available. */
+  avg_score?: number | null
   accounts: RelayAccountStatus[]
 }
 

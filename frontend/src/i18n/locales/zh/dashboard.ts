@@ -365,6 +365,12 @@ export default {
     inSelectedRange: '所选范围内',
     perRequest: '每次请求',
     apiKeyFilter: 'API 密钥',
+    routeAccount: {
+      column: '路由账号',
+      mine: '我的',
+      other: '账号',
+      anonymousHint: '其他供应商的账号以匿名代号显示，同一代号代表同一账号'
+    },
     allApiKeys: '全部密钥',
     timeRange: '时间范围',
     exportCsv: '导出 CSV',

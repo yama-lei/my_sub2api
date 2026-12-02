@@ -18,15 +18,24 @@ func TestRelayGroupStatusHidesOtherSuppliersDetails(t *testing.T) {
 			Status: StatusActive, Schedulable: true, RateLimitResetAt: &later, ErrorMessage: "org-secret", TempUnschedulableReason: "x"},
 		{ID: 3, Name: "platform", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true},
 	}
+	resetAccountLoadHealthForTest()
+	t.Cleanup(resetAccountLoadHealthForTest)
 	got := buildRelayGroupStatus(g, accounts, 7, now)
 	require.Equal(t, RelayGroupPublic, got.Kind)
 	require.Equal(t, 3, got.Total)
 	require.Equal(t, 1, got.Available)
 	require.Equal(t, 1, got.Mine)
+	require.NotNil(t, got.AvgScore)
+	require.Equal(t, accountScorePrior, *got.AvgScore)
+	// Every account carries its score; only the own account gets the breakdown.
+	require.NotNil(t, got.Accounts[0].ScoreDetail)
+	require.Equal(t, accountScorePrior, got.Accounts[0].ScoreDetail.Score)
+	got.Accounts[0].ScoreDetail = nil
+	prior := accountScorePrior
 	require.Equal(t, RelayAccountStatus{Mine: true, ID: 1, Name: "mine", Platform: PlatformOpenAI, Type: AccountTypeOAuth,
-		State: RelayAccountError, ErrorMessage: "token revoked"}, got.Accounts[0])
-	require.Equal(t, RelayAccountStatus{Platform: PlatformOpenAI, Type: AccountTypeOAuth, State: RelayAccountRateLimited, Until: &later}, got.Accounts[1])
-	require.Equal(t, RelayAccountStatus{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, State: RelayAccountAvailable}, got.Accounts[2])
+		State: RelayAccountError, ErrorMessage: "token revoked", Score: prior}, got.Accounts[0])
+	require.Equal(t, RelayAccountStatus{Platform: PlatformOpenAI, Type: AccountTypeOAuth, State: RelayAccountRateLimited, Until: &later, Score: prior}, got.Accounts[1])
+	require.Equal(t, RelayAccountStatus{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, State: RelayAccountAvailable, Score: prior}, got.Accounts[2])
 }
 
 func TestRelayAccountStatusReportsFirstBlockingReason(t *testing.T) {

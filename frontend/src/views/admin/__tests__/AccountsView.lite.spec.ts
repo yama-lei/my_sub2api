@@ -230,7 +230,7 @@ describe('admin AccountsView lite account list', () => {
     const wrapper = mountView(false)
     await flushPromises()
 
-    const trigger = wrapper.findAll('button').find(button => button.text() === 'common.more')!
+    const trigger = wrapper.findAll('button').find(button => button.attributes('aria-label') === 'common.more')!
     await trigger.trigger('click')
     const menu = new DOMWrapper(document.body.querySelector('.action-menu-content')!)
     menu.element.dispatchEvent(new Event('scroll'))
@@ -270,7 +270,7 @@ describe('admin AccountsView lite account list', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    const editButton = wrapper.findAll('button').find(button => button.text().includes('common.edit'))
+    const editButton = wrapper.findAll('button').find(button => button.attributes('aria-label') === 'common.edit')
     expect(editButton).toBeTruthy()
     await editButton!.trigger('click')
     await flushPromises()
@@ -314,7 +314,7 @@ describe('admin AccountsView lite account list', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    const editButton = wrapper.findAll('button').find(button => button.text().includes('common.edit'))
+    const editButton = wrapper.findAll('button').find(button => button.attributes('aria-label') === 'common.edit')
     await editButton!.trigger('click')
     await flushPromises()
 
