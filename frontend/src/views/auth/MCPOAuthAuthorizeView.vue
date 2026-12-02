@@ -98,18 +98,22 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 function parseAuthorization(): MCPAuthorization {
-  const required = ['response_type', 'client_id', 'redirect_uri', 'code_challenge', 'code_challenge_method', 'resource'] as const
-  const allowed = [...required, 'scope', 'state']
+  // OAuth servers must ignore unrecognized parameters (RFC 6749 §3.1); clients
+  // routinely add extras such as prompt. resource (RFC 8707) and scope are optional:
+  // the backend binds this server's resource and grants only the "mcp" scope.
+  const required = ['response_type', 'client_id', 'redirect_uri', 'code_challenge', 'code_challenge_method'] as const
+  const known = [...required, 'resource', 'scope', 'state']
   const values: Record<string, string> = {}
-  for (const [key, value] of Object.entries(route.query)) {
-    if (!allowed.includes(key) || typeof value !== 'string' || value.length > 4096) {
+  for (const key of known) {
+    const value = route.query[key]
+    if (value === undefined) continue
+    if (typeof value !== 'string' || value.length > 4096) {
       throw new Error(t('mcp.invalidRequest'))
     }
     values[key] = value
   }
   if (required.some(key => !values[key]) || values.response_type !== 'code' ||
-    values.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(values.code_challenge) ||
-    (values.scope !== undefined && values.scope !== '' && values.scope !== 'mcp')) {
+    values.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(values.code_challenge)) {
     throw new Error(t('mcp.invalidRequest'))
   }
   return values as unknown as MCPAuthorization
@@ -117,7 +121,7 @@ function parseAuthorization(): MCPAuthorization {
 
 function validatePreview(result: MCPConsent, request: MCPAuthorization): void {
   if (result.client_id !== request.client_id || result.redirect_uri !== request.redirect_uri ||
-    result.resource !== request.resource || result.scope !== 'mcp' || typeof result.client_name !== 'string') {
+    (request.resource !== undefined && result.resource !== request.resource) || result.scope !== 'mcp' || typeof result.client_name !== 'string') {
     throw new Error(t('mcp.invalidRequest'))
   }
   const redirect = new URL(result.redirect_uri)

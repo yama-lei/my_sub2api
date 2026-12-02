@@ -364,9 +364,19 @@ func containsMCPString(values []string, want string) bool {
 	return false
 }
 
+// validMCPOAuthScope accepts any well-formed scope list (RFC 6749 §3.3). Clients
+// often request extra scopes such as offline_access; the server ignores them and
+// always grants only "mcp", which the token response reports.
 func validMCPOAuthScope(scope string) bool {
-	fields := strings.Fields(scope)
-	return len(fields) == 0 || (len(fields) == 1 && fields[0] == MCPOAuthScope)
+	if len(scope) > 1024 {
+		return false
+	}
+	for _, r := range scope {
+		if r != ' ' && (r < 0x21 || r > 0x7e || r == '"' || r == '\\') {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *MCPOAuthService) validateAuthorization(ctx context.Context, userID int64, input MCPOAuthAuthorizeInput, resource string) (*mcpOAuthClientClaims, *User, error) {
@@ -384,9 +394,10 @@ func (s *MCPOAuthService) validateAuthorization(ctx context.Context, userID int6
 		return nil, nil, mcpOAuthError("unsupported_response_type", "Only response_type=code is supported")
 	}
 	if !validMCPOAuthScope(input.Scope) {
-		return nil, nil, mcpOAuthError("invalid_scope", "Only the mcp OAuth scope is supported")
+		return nil, nil, mcpOAuthError("invalid_scope", "Malformed scope")
 	}
-	if resource == "" || input.Resource != resource {
+	// resource (RFC 8707) is optional: this server protects exactly one resource.
+	if resource == "" || (input.Resource != "" && input.Resource != resource) {
 		return nil, nil, mcpOAuthError("invalid_target", "resource must identify this MCP endpoint")
 	}
 	challenge, decodeErr := base64.RawURLEncoding.DecodeString(input.CodeChallenge)
@@ -477,7 +488,8 @@ func (s *MCPOAuthService) Token(ctx context.Context, input MCPOAuthTokenInput, r
 	if err != nil {
 		return nil, err
 	}
-	if !validMCPOAuthScope(input.Scope) {
+	// A token request may not ask for more than the granted "mcp" scope.
+	if fields := strings.Fields(input.Scope); len(fields) > 1 || (len(fields) == 1 && fields[0] != MCPOAuthScope) {
 		return nil, mcpOAuthError("invalid_scope", "Only the mcp OAuth scope is supported")
 	}
 	if input.GrantType != "authorization_code" && input.GrantType != "refresh_token" {
@@ -501,7 +513,7 @@ func (s *MCPOAuthService) Token(ctx context.Context, input MCPOAuthTokenInput, r
 		}
 		sum := sha256.Sum256([]byte(input.CodeVerifier))
 		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-		if code.ClientID != input.ClientID || code.RedirectURI != input.RedirectURI || resource == "" || input.Resource != resource || code.Resource != resource || subtle.ConstantTimeCompare([]byte(challenge), []byte(code.CodeChallenge)) != 1 {
+		if code.ClientID != input.ClientID || code.RedirectURI != input.RedirectURI || resource == "" || (input.Resource != "" && input.Resource != resource) || code.Resource != resource || subtle.ConstantTimeCompare([]byte(challenge), []byte(code.CodeChallenge)) != 1 {
 			return nil, mcpOAuthError("invalid_grant", "Authorization code binding or PKCE verification failed")
 		}
 		grantID = code.GrantID

@@ -499,3 +499,53 @@ func TestMCPOAuthHTTPRejectsAmbiguousTokenForms(t *testing.T) {
 		require.True(t, strings.Contains(string(result.body), "invalid_request") || strings.Contains(string(result.body), "invalid_client"))
 	}
 }
+
+// Some MCP clients omit resource, request extra scopes and add parameters such
+// as prompt. The flow must still complete and bind the token to this server.
+func TestMCPOAuthHTTPFlowAcceptsLenientClientRequests(t *testing.T) {
+	f := newMCPOAuthHTTPFixture(t, service.RoleUser)
+	registration := f.json(t, http.MethodPost, "/api/v1/mcp/oauth/register", "", map[string]any{
+		"client_name": "Lenient client", "redirect_uris": []string{"http://127.0.0.1:37777/callback"},
+		"token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"},
+	})
+	require.Equal(t, http.StatusCreated, registration.status, string(registration.body))
+	var client service.MCPOAuthClient
+	require.NoError(t, json.Unmarshal(registration.body, &client))
+	authorization := mcpOAuthRouteAuthorization(client.ClientID, "")
+	authorization.Scope = "mcp offline_access"
+	query := url.Values{"response_type": {authorization.ResponseType}, "client_id": {authorization.ClientID}, "redirect_uri": {authorization.RedirectURI},
+		"scope": {authorization.Scope}, "state": {authorization.State}, "code_challenge": {authorization.CodeChallenge},
+		"code_challenge_method": {authorization.CodeChallengeMethod}, "prompt": {"consent"}}
+	preview := f.request(t, http.MethodGet, "/api/v1/user/mcp/authorize?"+query.Encode(), "browser-session", "", nil, false)
+	require.Equal(t, http.StatusOK, preview.status, string(preview.body))
+	require.Contains(t, string(preview.body), f.resource)
+
+	readOnly := true
+	decided := f.json(t, http.MethodPost, "/api/v1/user/mcp/authorize", "browser-session", service.MCPOAuthConsentInput{Authorization: authorization, Approved: true, Scope: service.MCPScopeUser, ReadOnly: &readOnly})
+	require.Equal(t, http.StatusOK, decided.status, string(decided.body))
+	var consent struct {
+		Data struct {
+			RedirectURL string `json:"redirect_url"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(decided.body, &consent))
+	redirect, err := url.Parse(consent.Data.RedirectURL)
+	require.NoError(t, err)
+	require.NotEmpty(t, redirect.Query().Get("code"))
+
+	token := f.form(t, "/api/v1/mcp/oauth/token", url.Values{"grant_type": {"authorization_code"}, "client_id": {client.ClientID}, "code": {redirect.Query().Get("code")}, "redirect_uri": {authorization.RedirectURI}, "code_verifier": {mcpOAuthRouteVerifier}})
+	require.Equal(t, http.StatusOK, token.status, string(token.body))
+	var tokens service.MCPOAuthTokenResponse
+	require.NoError(t, json.Unmarshal(token.body, &tokens))
+	require.Equal(t, service.MCPOAuthScope, tokens.Scope)
+
+	initialized := f.rpc(t, tokens.AccessToken, "initialize", map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "lenient", "version": "1"}})
+	require.Equal(t, http.StatusOK, initialized.status, string(initialized.body))
+	listed := f.rpc(t, tokens.AccessToken, "tools/list", map[string]any{})
+	require.Equal(t, http.StatusOK, listed.status, string(listed.body))
+	require.Contains(t, string(listed.body), `"execute"`)
+
+	escalate := f.form(t, "/api/v1/mcp/oauth/token", url.Values{"grant_type": {"refresh_token"}, "client_id": {client.ClientID}, "refresh_token": {tokens.RefreshToken}, "scope": {"mcp admin"}})
+	require.Equal(t, http.StatusBadRequest, escalate.status, string(escalate.body))
+	require.Contains(t, string(escalate.body), "invalid_scope")
+}

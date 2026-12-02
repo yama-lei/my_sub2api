@@ -264,9 +264,8 @@ func TestMCPOAuthAuthorizationRequiresPKCEResourceAndRegisteredRedirect(t *testi
 		{"redirect", "invalid_request", func(a *MCPOAuthAuthorizeInput) { a.RedirectURI += "x" }},
 		{"client", "invalid_client", func(a *MCPOAuthAuthorizeInput) { a.ClientID = "unknown" }},
 		{"response", "unsupported_response_type", func(a *MCPOAuthAuthorizeInput) { a.ResponseType = "token" }},
-		{"scope", "invalid_scope", func(a *MCPOAuthAuthorizeInput) { a.Scope = "mcp admin" }},
+		{"scope", "invalid_scope", func(a *MCPOAuthAuthorizeInput) { a.Scope = "mcp \"admin\"" }},
 		{"resource", "invalid_target", func(a *MCPOAuthAuthorizeInput) { a.Resource = "https://other.example/mcp" }},
-		{"missing resource", "invalid_target", func(a *MCPOAuthAuthorizeInput) { a.Resource = "" }},
 		{"plain PKCE", "invalid_request", func(a *MCPOAuthAuthorizeInput) { a.CodeChallengeMethod = "plain" }},
 		{"missing PKCE", "invalid_request", func(a *MCPOAuthAuthorizeInput) { a.CodeChallenge = "" }},
 	} {
@@ -277,6 +276,15 @@ func TestMCPOAuthAuthorizationRequiresPKCEResourceAndRegisteredRedirect(t *testi
 			requireMCPOAuthError(t, err, tc.code)
 		})
 	}
+	// Clients may omit resource (RFC 8707 is optional) and request extra scopes;
+	// the server binds its own resource and grants only "mcp".
+	lenient := f.authorize
+	lenient.Resource = ""
+	lenient.Scope = "mcp offline_access"
+	preview, err = f.s.Preview(context.Background(), 7, lenient, mcpTestResource)
+	require.NoError(t, err)
+	require.Equal(t, mcpTestResource, preview.Resource)
+	require.Equal(t, MCPOAuthScope, preview.Scope)
 	redirect, err := f.s.Decide(context.Background(), 7, MCPOAuthConsentInput{Authorization: f.authorize}, mcpTestResource)
 	require.NoError(t, err)
 	u, err := url.Parse(redirect)
@@ -287,7 +295,7 @@ func TestMCPOAuthAuthorizationRequiresPKCEResourceAndRegisteredRedirect(t *testi
 }
 
 func TestMCPOAuthCodeBindingFailuresDoNotConsumeCode(t *testing.T) {
-	for _, name := range []string{"client", "redirect", "resource", "missing resource", "verifier"} {
+	for _, name := range []string{"client", "redirect", "resource", "verifier"} {
 		t.Run(name, func(t *testing.T) {
 			f := newMCPOAuthFixture(t)
 			valid := f.code(t, "", nil)
@@ -301,8 +309,6 @@ func TestMCPOAuthCodeBindingFailuresDoNotConsumeCode(t *testing.T) {
 				invalid.RedirectURI = f.client.RedirectURIs[1]
 			case "resource":
 				invalid.Resource = "https://other.example/mcp"
-			case "missing resource":
-				invalid.Resource = ""
 			case "verifier":
 				invalid.CodeVerifier = strings.Repeat("b", 43)
 			}
@@ -312,6 +318,17 @@ func TestMCPOAuthCodeBindingFailuresDoNotConsumeCode(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+}
+
+func TestMCPOAuthCodeExchangeWithoutResourceBindsServerResource(t *testing.T) {
+	f := newMCPOAuthFixture(t)
+	input := f.code(t, "", nil)
+	input.Resource = ""
+	tokens, err := f.s.Token(context.Background(), input, mcpTestResource)
+	require.NoError(t, err)
+	principal, err := f.s.Authenticate(context.Background(), tokens.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, mcpTestResource, principal.Resource)
 }
 
 func TestMCPOAuthCodeReplayRevokesEntireGrant(t *testing.T) {

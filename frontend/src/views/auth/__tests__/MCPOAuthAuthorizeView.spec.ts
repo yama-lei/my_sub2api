@@ -78,6 +78,20 @@ describe('MCP OAuth consent', () => {
     expect(authorize.mock.calls[0][0].authorization).toEqual(expected)
   })
 
+  it('ignores unknown parameters and accepts an omitted resource and extra scopes', async () => {
+    delete routeState.current.query.resource
+    Object.assign(routeState.current.query, { prompt: 'consent', nonce: 'n-1', scope: 'mcp offline_access' })
+    const wrapper = render()
+    await flushPromises()
+    const { resource: _resource, ...rest } = request
+    const expected = { ...rest, scope: 'mcp offline_access' }
+    expect(previewAuthorization).toHaveBeenCalledWith(expected)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(authorize.mock.calls[0][0].authorization).toEqual(expected)
+    expect(assign).toHaveBeenCalled()
+  })
+
   it('escapes untrusted application names', async () => {
     previewAuthorization.mockResolvedValue({ ...consent, client_name: '<img src=x onerror=alert(1)>' })
     const wrapper = render()
@@ -89,12 +103,10 @@ describe('MCP OAuth consent', () => {
   it.each([
     { client_id: ['client-1', 'attacker'] },
     { state: null },
-    { resource: undefined },
+    { resource: ['https://api.example.com/api/v1/mcp', 'https://other.example'] },
     { response_type: 'token' },
     { code_challenge_method: 'plain' },
-    { code_challenge: 'short' },
-    { scope: 'mcp admin' },
-    { extra: 'unsupported' }
+    { code_challenge: 'short' }
   ])('blocks malformed requests before preview: %j', async (override) => {
     Object.assign(routeState.current.query, override)
     const wrapper = render()
