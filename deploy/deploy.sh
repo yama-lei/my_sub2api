@@ -19,7 +19,7 @@ while IFS= read -r line || [[ -n $line ]]; do
     value=${BASH_REMATCH[2]:-}
     value=${value#\"}; value=${value%\"}
     case $key in
-        ssh_host|ssh_port|remote_user|remote_dir|project_name|app_container|local_image) cfg[$key]=$value ;;
+        ssh_host|ssh_port|remote_user|remote_dir|project_name|app_container|local_image|mcp_public_url) cfg[$key]=$value ;;
         *) echo "Unknown key in $config_file: $key" >&2; exit 1 ;;
     esac
 done < "$config_file"
@@ -29,6 +29,7 @@ done
 SSH_HOST=${cfg[ssh_host]} SSH_PORT=${cfg[ssh_port]} REMOTE_USER=${cfg[remote_user]}
 REMOTE_DIR=${cfg[remote_dir]} PROJECT_NAME=${cfg[project_name]}
 APP_CONTAINER=${cfg[app_container]} LOCAL_IMAGE=${cfg[local_image]}
+MCP_PUBLIC_URL=${cfg[mcp_public_url]:-}
 
 require_clean_worktree() {
     if [[ -n $(git status --porcelain --untracked-files=normal) ]]; then
@@ -44,6 +45,13 @@ revision=$(git rev-parse --short=12 HEAD)
 [[ "$SSH_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$SSH_PORT > 0 && 10#$SSH_PORT < 65536 )) || exit 1
 [[ "$REMOTE_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || exit 1
 [[ "$REMOTE_DIR" =~ ^/[a-zA-Z0-9_./-]+$ && "$REMOTE_DIR" != *..* && "$REMOTE_DIR" != / ]] || exit 1
+# MCP 对外地址：固定为站点根下的 /api/v1/mcp，HTTPS（仅本机可用 HTTP）。留空则不改服务器上的 MCP 配置。
+if [[ -n $MCP_PUBLIC_URL ]]; then
+    [[ "$MCP_PUBLIC_URL" =~ ^(https://[a-zA-Z0-9.-]+|http://(localhost|127\.0\.0\.1))(:[0-9]{1,5})?/api/v1/mcp$ ]] || {
+        echo "Invalid mcp_public_url in $config_file: expected https://<host>/api/v1/mcp" >&2
+        exit 1
+    }
+fi
 for name in "$PROJECT_NAME" "$APP_CONTAINER"; do
     [[ "$name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || exit 1
 done
@@ -61,13 +69,14 @@ require_clean_worktree
 [[ $(git rev-parse --short=12 HEAD) = "$revision" ]] || { echo "Deployment refused: HEAD changed during build." >&2; exit 1; }
 docker save "$remote_image" | gzip | ssh "${ssh_args[@]}" "$SSH_HOST" 'gzip -dc | docker load'
 
-ssh "${ssh_args[@]}" "$SSH_HOST" sudo -n -u "$REMOTE_USER" bash -s -- "$REMOTE_DIR" "$remote_image" "$PROJECT_NAME" "$APP_CONTAINER" <<'REMOTE'
+ssh "${ssh_args[@]}" "$SSH_HOST" sudo -n -u "$REMOTE_USER" bash -s -- "$REMOTE_DIR" "$remote_image" "$PROJECT_NAME" "$APP_CONTAINER" "$MCP_PUBLIC_URL" <<'REMOTE'
 set -euo pipefail
 umask 077
 remote_dir=$1
 image=$2
 project=$3
 container=$4
+mcp_public_url=$5
 cd "$remote_dir"
 exec 9>.deploy.lock
 flock -n 9 || { echo 'Another deployment is running' >&2; exit 1; }
@@ -94,23 +103,36 @@ trap finish EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# 只改现有 Compose 的应用镜像，不覆盖服务器的部署配置。
-python3 - "$image" "$pending" <<'PY'
+# 只改现有 Compose 的应用镜像（以及配置了 mcp_public_url 时的 MCP_PUBLIC_URL），不覆盖服务器的其他部署配置。
+python3 - "$image" "$pending" "$mcp_public_url" <<'PY'
 from pathlib import Path
 import re
 import sys
 
 lines = Path("docker-compose.yml").read_text().splitlines(keepends=True)
+mcp_url = sys.argv[3]
 in_app = False
 changed = 0
-for index, line in enumerate(lines):
+env_index = None
+out = []
+for line in lines:
     if re.fullmatch(r"  [a-zA-Z0-9_-]+:\s*", line):
         in_app = line.strip() == "sub2api:"
     if in_app and line.startswith("    image:"):
-        lines[index] = "    image: " + sys.argv[1] + "\n"
+        line = "    image: " + sys.argv[1] + "\n"
         changed += 1
+    if in_app and mcp_url and re.match(r"\s+- MCP_PUBLIC_URL=", line):
+        continue
+    out.append(line)
+    if in_app and line.rstrip() == "    environment:":
+        env_index = len(out)
+lines = out
 if changed != 1:
     raise SystemExit("Expected exactly one sub2api image in existing Compose")
+if mcp_url:
+    if env_index is None:
+        raise SystemExit("Expected a list-style environment: section in the sub2api service")
+    lines.insert(env_index, "      - MCP_PUBLIC_URL=" + mcp_url + "\n")
 Path(sys.argv[2]).write_text("".join(lines))
 PY
 docker compose -p "$project" --env-file .env -f "$pending" config --quiet </dev/null
@@ -133,6 +155,11 @@ updating=true
 [[ $(docker inspect --format '{{.Image}}' "$container") = "$expected_image" ]] || { echo 'Running image mismatch' >&2; exit 1; }
 docker exec "$container" wget -Y off -q -T 5 -O - http://localhost:8080/health </dev/null
 docker exec "$container" /app/sub2api -version </dev/null
+if [[ -n $mcp_public_url ]]; then
+    docker exec "$container" wget -Y off -q -T 5 -O /dev/null http://localhost:8080/.well-known/oauth-protected-resource/api/v1/mcp </dev/null \
+        || { echo 'MCP is not enabled in the running container' >&2; exit 1; }
+    printf 'MCP enabled: %s\n' "$mcp_public_url"
+fi
 printf '\nDeployment complete. Record: %s\nPrevious image: %s\n' "$record_dir" "$rollback_image"
 REMOTE
 

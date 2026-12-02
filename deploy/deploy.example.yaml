@@ -9,3 +9,4 @@ remote_dir: /root/sub2api    # 必填，远程 docker-compose.yml 与 .env 所�
 project_name: sub2api-deploy # 必填，docker compose 项目名
 app_container: sub2api
 local_image: sub2api:local
+mcp_public_url: https://example.com/api/v1/mcp  # 可选，写入远程 Compose 的 MCP_PUBLIC_URL 并在部署后检查 MCP 已启用；留空则不改
