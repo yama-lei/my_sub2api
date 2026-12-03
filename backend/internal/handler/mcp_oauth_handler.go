@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -92,6 +93,7 @@ func (h *MCPOAuthHandler) AuthorizationMetadata(c *gin.Context) {
 		"token_endpoint":           issuer + "/api/v1/mcp/oauth/token",
 		"registration_endpoint":    issuer + "/api/v1/mcp/oauth/register",
 		"revocation_endpoint":      issuer + "/api/v1/mcp/oauth/revoke",
+		"userinfo_endpoint":        issuer + "/api/v1/mcp/oauth/userinfo",
 		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"},
 		"revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{service.MCPOAuthScope},
@@ -370,4 +372,25 @@ func mcpOAuthReadForm(c *gin.Context) (url.Values, bool) {
 		}
 	}
 	return c.Request.PostForm, true
+}
+
+// UserInfo returns the OAuth grant's user in an OIDC-like shape, for clients
+// that sign users in with sub2api. GET /api/v1/mcp/oauth/userinfo
+func (h *MCPOAuthHandler) UserInfo(c *gin.Context) {
+	subject, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	user, err := h.users.GetByID(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"sub":      strconv.FormatInt(user.ID, 10),
+		"email":    user.Email,
+		"username": user.Username,
+		"role":     user.Role,
+	})
 }

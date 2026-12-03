@@ -87,6 +87,23 @@ func DispatchAuth(admin bool) gin.HandlerFunc {
 	}
 }
 
+// ConnectAuth gates the small REST surface under /api/v1/mcp/oauth that lets an
+// OAuth client (such as a third-party app signing users in with sub2api) read
+// who the user is and provision its own inference key. The same grant rules as
+// MCP tools apply: user or admin scope, and read-only grants may only GET.
+func ConnectAuth() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		identity, _ := c.Request.Context().Value(requestKey{}).(*authenticatedRequest)
+		spec := ToolSpec{Name: "connect", Method: c.Request.Method, Path: c.FullPath(), ReadOnly: c.Request.Method == http.MethodGet}
+		if identity == nil || !toolAllowed(identity.principal, spec) {
+			middleware.AbortWithError(c, http.StatusForbidden, "MCP_FORBIDDEN", "OAuth grant does not allow this operation")
+			return
+		}
+		middleware.SetAuditExtra(c, map[string]any{"mcp_grant_id": identity.principal.GrantID, "mcp_tool": spec.Name})
+		c.Next()
+	}
+}
+
 func setSubject(c *gin.Context, principal *service.MCPPrincipal) {
 	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: principal.UserID, Concurrency: principal.Concurrency})
 	c.Set(string(middleware.ContextKeyUserRole), principal.Role)

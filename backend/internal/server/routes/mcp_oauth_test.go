@@ -246,7 +246,7 @@ type mcpOAuthHTTPFixture struct {
 	users    *mcpOAuthRouteUsers
 }
 
-func newMCPOAuthHTTPFixture(t *testing.T, role string) *mcpOAuthHTTPFixture {
+func newMCPOAuthHTTPFixture(t *testing.T, role string, keyRepo ...service.APIKeyRepository) *mcpOAuthHTTPFixture {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -262,7 +262,11 @@ func newMCPOAuthHTTPFixture(t *testing.T, role string) *mcpOAuthHTTPFixture {
 	totp := service.NewTotpService(users, nil, mcpOAuthRouteStepUpCache{}, settings, nil, nil)
 	h := mcpRouteHandlers()
 	h.MCPOAuth = handler.NewMCPOAuthHandler(oauth, totp, service.NewUserService(users, nil, nil, nil), settings, cfg)
-	h.APIKey = handler.NewAPIKeyHandler(service.NewAPIKeyService(&mcpRouteAPIKeyRepo{}, nil, nil, nil, nil, nil, nil))
+	var keys service.APIKeyRepository = &mcpRouteAPIKeyRepo{}
+	if len(keyRepo) > 0 {
+		keys = keyRepo[0]
+	}
+	h.APIKey = handler.NewAPIKeyHandler(service.NewAPIKeyService(keys, users, nil, nil, nil, nil, cfg))
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })

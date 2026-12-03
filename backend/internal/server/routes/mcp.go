@@ -40,6 +40,14 @@ func RegisterMCPRoutes(v1 *gin.RouterGroup, h *handler.Handlers, audit middlewar
 	for _, method := range []string{"POST", "GET", "DELETE"} {
 		mcp.Handle(method, "", gin.WrapH(transport))
 	}
+
+	// Connect: the same resource-bound access token lets an OAuth client identify
+	// the user and create an inference key, without driving code mode. Handlers
+	// are the user router's, so ownership, idempotency and audit stay identical.
+	connect := v1.Group("/mcp/oauth", append(handlers, managementmcp.ConnectAuth(), gin.HandlerFunc(audit))...)
+	connect.GET("/userinfo", h.MCPOAuth.UserInfo)
+	connect.GET("/groups", h.APIKey.GetAvailableGroups)
+	connect.POST("/keys", h.APIKey.Create)
 }
 
 // RegisterMCPOAuthRoutes exposes OAuth discovery and public-client protocol
