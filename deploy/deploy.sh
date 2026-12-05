@@ -56,19 +56,49 @@ for name in "$PROJECT_NAME" "$APP_CONTAINER"; do
     [[ "$name" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || exit 1
 done
 ssh_args=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -p "$SSH_PORT")
+
+# 给每个阶段打印一行，避免长时间没有任何输出看起来像卡死。
+phase_start=$SECONDS
+phase() { printf '[%3ds] %s\n' "$((SECONDS - phase_start))" "$*"; }
+
+phase 'Checking remote environment...'
 ssh "${ssh_args[@]}" "$SSH_HOST" "sudo -n -u $REMOTE_USER bash -c 'set -e; cd $REMOTE_DIR; test -r .env; test -r docker-compose.yml; test \"\$(uname -m)\" = x86_64; command -v python3 >/dev/null; command -v flock >/dev/null; docker compose version; docker inspect $APP_CONTAINER >/dev/null'"
 
 build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 remote_image="sub2api:deploy-$revision-$(date -u +%Y%m%d%H%M%S)"
-printf 'Building current source: %s\n' "$revision"
+phase "Building current source: $revision (buildkit logs follow)"
 docker build --network host --platform linux/amd64 \
     --build-arg COMMIT="$revision" --build-arg DATE="$build_date" \
     --label "org.opencontainers.image.revision=$revision" \
     -t "$LOCAL_IMAGE" -t "$remote_image" .
+phase 'Build finished'
 require_clean_worktree
 [[ $(git rev-parse --short=12 HEAD) = "$revision" ]] || { echo "Deployment refused: HEAD changed during build." >&2; exit 1; }
-docker save "$remote_image" | gzip | ssh "${ssh_args[@]}" "$SSH_HOST" 'gzip -dc | docker load'
 
+# 先在本地打包并压缩，拿到确切大小后再传输，这样能显示百分比和剩余时间。
+# 这一步原本是没有任何输出的静默管道，网络一卡就完全看不出进行到哪了。
+TRANSFER_TIMEOUT=${TRANSFER_TIMEOUT:-900}
+image_tarball=$(mktemp "${TMPDIR:-/tmp}/sub2api-image-XXXXXX.tgz")
+trap 'rm -f "$image_tarball"' EXIT
+phase 'Packing image...'
+docker save "$remote_image" | gzip -1 > "$image_tarball"
+image_bytes=$(stat -c %s "$image_tarball")
+human_bytes=$(awk -v b="$image_bytes" 'BEGIN { printf "%.1f MB", b / 1048576 }')
+ssh_load=(ssh "${ssh_args[@]}" "$SSH_HOST" 'gzip -dc | docker load')
+phase "Uploading image: $human_bytes (max ${TRANSFER_TIMEOUT}s)"
+if command -v pv >/dev/null 2>&1; then
+    timeout "$TRANSFER_TIMEOUT" pv -p -t -e -r -b -s "$image_bytes" "$image_tarball" | "${ssh_load[@]}"
+elif dd --version 2>/dev/null | head -n 1 | grep -q coreutils; then
+    timeout "$TRANSFER_TIMEOUT" dd if="$image_tarball" bs=4M status=progress | "${ssh_load[@]}"
+else
+    printf 'Neither pv nor GNU dd found, transferring without progress output.\n'
+    timeout "$TRANSFER_TIMEOUT" cat "$image_tarball" | "${ssh_load[@]}"
+fi
+rm -f "$image_tarball"
+trap - EXIT
+phase 'Image uploaded'
+
+phase 'Switching remote container...'
 ssh "${ssh_args[@]}" "$SSH_HOST" sudo -n -u "$REMOTE_USER" bash -s -- "$REMOTE_DIR" "$remote_image" "$PROJECT_NAME" "$APP_CONTAINER" "$MCP_PUBLIC_URL" <<'REMOTE'
 set -euo pipefail
 umask 077
@@ -163,4 +193,4 @@ fi
 printf '\nDeployment complete. Record: %s\nPrevious image: %s\n' "$record_dir" "$rollback_image"
 REMOTE
 
-printf 'Deployed %s to %s:%s\n' "$remote_image" "$SSH_HOST" "$REMOTE_DIR"
+printf '[%3ds] Deployed %s to %s:%s\n' "$((SECONDS - phase_start))" "$remote_image" "$SSH_HOST" "$REMOTE_DIR"
