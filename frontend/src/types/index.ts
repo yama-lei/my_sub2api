@@ -1327,6 +1327,9 @@ export interface Account {
   scheduler_scores?: AccountSchedulerGroupScore[] | null
   /** Account quality score (0-100, prior 90) driving the dynamic load factor. */
   quality_score?: AccountScore | null
+  /** Why the account can or cannot receive requests right now (list endpoint only). */
+  runtime_state?: string
+  runtime_state_until?: string | null
   priority: number
   rate_multiplier?: number // Account billing multiplier (>=0, 0 means free)
   status: 'active' | 'inactive' | 'error'
@@ -2129,6 +2132,7 @@ export interface GroupStat {
 export interface UserBreakdownItem {
   user_id: number
   email: string
+  username?: string
   requests: number
   input_tokens: number
   output_tokens: number

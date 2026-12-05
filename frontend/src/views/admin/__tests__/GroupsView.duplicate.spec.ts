@@ -38,6 +38,7 @@ vi.mock('@/api/admin', () => ({
       getModelAllowlistCandidates,
       getUsageSummary,
       getCapacitySummary,
+      getHealthSummary: vi.fn().mockResolvedValue([]),
       getLiveCapability,
       getAll: vi.fn(),
       create: vi.fn(),

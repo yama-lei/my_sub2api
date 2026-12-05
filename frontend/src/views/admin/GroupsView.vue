@@ -122,7 +122,9 @@
           :server-side-sort="true"
           default-sort-key="sort_order"
           default-sort-order="asc"
+          :clickable-rows="!authStore.isSimpleMode"
           @sort="handleSort"
+          @rowClick="openGroupDetail"
         >
           <template #cell-name="{ value }">
             <span class="font-medium text-gray-900 dark:text-white">{{
@@ -319,6 +321,27 @@
             </div>
           </template>
 
+          <template #cell-health="{ row }">
+            <div v-if="healthMap.get(row.id)" class="w-28 space-y-1 text-xs" data-testid="group-health">
+              <div class="flex justify-between">
+                <span class="font-medium text-gray-700 dark:text-gray-300"
+                  >{{ healthMap.get(row.id)!.available }}/{{ row.account_count || 0 }}</span
+                >
+                <span class="text-gray-400">{{
+                  healthMap.get(row.id)!.avgScore?.toFixed(0) ?? "-"
+                }}</span>
+              </div>
+              <div class="h-1.5 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
+                <div
+                  class="h-full rounded-full"
+                  :class="healthBarClass(healthMap.get(row.id)!.available, row.account_count || 0)"
+                  :style="{ width: healthBarWidth(healthMap.get(row.id)!.available, row.account_count || 0) }"
+                />
+              </div>
+            </div>
+            <span v-else class="text-xs text-gray-400">—</span>
+          </template>
+
           <template #cell-capacity="{ row }">
             <GroupCapacityBadge
               v-if="capacityMap.get(row.id)"
@@ -380,7 +403,7 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div class="flex items-center gap-1" @click.stop>
               <button
                 @click="handleEdit(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
@@ -474,6 +497,17 @@
         />
       </template>
     </TablePageLayout>
+
+    <GroupDetailDrawer
+      v-if="detailGroup"
+      :group="detailGroup"
+      :available="healthMap.get(detailGroup.id)?.available ?? 0"
+      :avg-score="healthMap.get(detailGroup.id)?.avgScore ?? null"
+      :capacity="capacityMap.get(detailGroup.id)"
+      :usage="usageMap.get(detailGroup.id)"
+      @close="detailGroup = null"
+      @changed="refreshGroupDetail"
+    />
 
     <!-- Create Group Modal -->
     <BaseDialog
@@ -4384,6 +4418,7 @@ import {
 } from "@/components/admin/channel/types";
 import type { ChannelModelPricing } from "@/api/admin/channels";
 import { VueDraggable } from "vue-draggable-plus";
+import GroupDetailDrawer from "@/components/admin/group/detail/GroupDetailDrawer.vue";
 import { createStableObjectKeyResolver } from "@/utils/stableObjectKey";
 import { extractApiErrorMessage } from "@/utils/apiError";
 import { useKeyedDebouncedSearch } from "@/composables/useKeyedDebouncedSearch";
@@ -4551,6 +4586,7 @@ const allColumns = computed<Column[]>(() => {
     { key: "rate_multiplier", label: t("admin.groups.columns.rateMultiplier"), sortable: true },
     { key: "is_exclusive", label: t("admin.groups.columns.type"), sortable: true },
     basic[3],
+    { key: "health", label: t("admin.groupDetail.health.column"), sortable: false },
     { key: "capacity", label: t("admin.groups.columns.capacity"), sortable: false },
     { key: "usage", label: t("admin.groups.columns.usage"), sortable: false },
     ...basic.slice(4),
@@ -4638,6 +4674,7 @@ const hasVisibleUsageSummaryConsumer = computed(
   () => !authStore.isSimpleMode && (isColumnVisible("usage") || isColumnVisible("billing_type")),
 );
 const hasVisibleCapacityColumn = computed(() => !authStore.isSimpleMode && isColumnVisible("capacity"));
+const hasVisibleHealthColumn = computed(() => !authStore.isSimpleMode && isColumnVisible("health"));
 
 const toggleColumn = (key: string) => {
   const validKeys = getValidHiddenColumnKeys();
@@ -4656,6 +4693,9 @@ const toggleColumn = (key: string) => {
   }
   if (wasHidden && key === "capacity") {
     loadCapacitySummary();
+  }
+  if (wasHidden && key === "health") {
+    loadHealthSummary();
   }
 };
 
@@ -4872,6 +4912,10 @@ const capacityMap = ref<
     }
   >
 >(new Map());
+const healthMap = ref<
+  Map<number, { available: number; avgScore: number | null }>
+>(new Map());
+const detailGroup = ref<AdminGroup | null>(null);
 const searchQuery = ref("");
 const filters = reactive({
   platform: "",
@@ -5718,6 +5762,9 @@ const loadGroups = async () => {
     if (hasVisibleCapacityColumn.value) {
       loadCapacitySummary();
     }
+    if (hasVisibleHealthColumn.value) {
+      loadHealthSummary();
+    }
   } catch (error: any) {
     if (
       signal.aborted ||
@@ -5816,6 +5863,45 @@ const loadCapacitySummary = async () => {
   } catch (error) {
     console.error("Error loading group capacity summary:", error);
   }
+};
+
+const loadHealthSummary = async () => {
+  try {
+    const data = await adminAPI.groups.getHealthSummary();
+    healthMap.value = new Map(
+      data.map((item) => [
+        item.group_id,
+        { available: item.available, avgScore: item.avg_score },
+      ]),
+    );
+  } catch (error) {
+    console.error("Error loading group health summary:", error);
+  }
+};
+
+const healthBarWidth = (available: number, total: number) =>
+  total > 0 ? `${Math.min(100, (available / total) * 100)}%` : "0%";
+
+const healthBarClass = (available: number, total: number) => {
+  const ratio = total > 0 ? available / total : 0;
+  if (ratio >= 0.8) return "bg-emerald-500";
+  if (ratio >= 0.5) return "bg-amber-500";
+  return "bg-red-500";
+};
+
+const openGroupDetail = (row: AdminGroup) => {
+  if (authStore.isSimpleMode) return;
+  detailGroup.value = row;
+  // The header facts come from the summaries, whose columns may be hidden.
+  if (!hasVisibleHealthColumn.value) loadHealthSummary();
+};
+
+const refreshGroupDetail = async () => {
+  await loadGroups();
+  const id = detailGroup.value?.id;
+  if (id === undefined) return;
+  detailGroup.value = groups.value.find((g) => g.id === id) ?? detailGroup.value;
+  if (!hasVisibleHealthColumn.value) loadHealthSummary();
 };
 
 let searchTimeout: ReturnType<typeof setTimeout>;

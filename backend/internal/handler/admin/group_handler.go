@@ -980,6 +980,45 @@ func (h *GroupHandler) GetCapacitySummary(c *gin.Context) {
 	response.Success(c, results)
 }
 
+// GetHealthSummary returns available account counts and average scores for all active groups.
+// GET /api/v1/admin/groups/health-summary
+func (h *GroupHandler) GetHealthSummary(c *gin.Context) {
+	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+		return
+	}
+	results, err := h.groupCapacityService.GetAllGroupHealth(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, results)
+}
+
+// GetAccountStats returns what each account served for a group.
+// GET /api/v1/admin/groups/:id/account-stats?time_range=24h
+func (h *GroupHandler) GetAccountStats(c *gin.Context) {
+	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+		return
+	}
+	groupID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || groupID <= 0 {
+		response.BadRequest(c, "Invalid group ID")
+		return
+	}
+	window, ok := parseOpsDuration(c.DefaultQuery("time_range", "24h"))
+	if !ok {
+		response.BadRequest(c, "Invalid time_range")
+		return
+	}
+	end := time.Now()
+	results, err := h.dashboardService.GetGroupAccountStats(c.Request.Context(), groupID, end.Add(-window), end)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, results)
+}
+
 // GetGroupAPIKeys handles getting API keys in a group
 // GET /api/v1/admin/groups/:id/api-keys
 func (h *GroupHandler) GetGroupAPIKeys(c *gin.Context) {

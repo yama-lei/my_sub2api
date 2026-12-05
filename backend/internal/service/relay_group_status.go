@@ -142,6 +142,13 @@ func relayGroupKind(g *Group) string {
 	}
 }
 
+// AccountRuntimeState reports why an account can or cannot currently receive
+// requests (one of the RelayAccount* states) and when that state ends.
+func AccountRuntimeState(a *Account, now time.Time) (string, *time.Time) {
+	row := relayAccountStatus(a, now)
+	return row.State, row.Until
+}
+
 // relayAccountStatus mirrors the checks in Account.IsSchedulable, reporting the
 // first reason an account cannot currently receive requests.
 func relayAccountStatus(a *Account, now time.Time) RelayAccountStatus {

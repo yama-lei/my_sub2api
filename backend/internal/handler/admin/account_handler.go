@@ -206,6 +206,9 @@ type AccountWithConcurrency struct {
 	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
 	// QualityScore is the account score (0-100) driving the dynamic load factor.
 	QualityScore *service.AccountScore `json:"quality_score,omitempty"`
+	// RuntimeState says why the account can or cannot receive requests right now.
+	RuntimeState      string     `json:"runtime_state,omitempty"`
+	RuntimeStateUntil *time.Time `json:"runtime_state_until,omitempty"`
 	// 以下字段仅对 Anthropic OAuth/SetupToken 账号有效，且仅在启用相应功能时返回
 	CurrentWindowCost *float64 `json:"current_window_cost,omitempty"` // 当前窗口费用
 	ActiveSessions    *int     `json:"active_sessions,omitempty"`     // 当前活跃会话数
@@ -222,6 +225,8 @@ type AccountListItemWithConcurrency struct {
 	SchedulerScores    []AccountSchedulerGroupScore `json:"scheduler_scores,omitempty"`
 	// QualityScore is the account score (0-100) driving the dynamic load factor.
 	QualityScore      *service.AccountScore `json:"quality_score,omitempty"`
+	RuntimeState      string                `json:"runtime_state,omitempty"`
+	RuntimeStateUntil *time.Time            `json:"runtime_state_until,omitempty"`
 	CurrentWindowCost *float64              `json:"current_window_cost,omitempty"`
 	ActiveSessions    *int                  `json:"active_sessions,omitempty"`
 	CurrentRPM        *int                  `json:"current_rpm,omitempty"`
@@ -829,6 +834,7 @@ func (h *AccountHandler) List(c *gin.Context) {
 		}
 		score := acc.Score()
 		item.QualityScore = &score
+		item.RuntimeState, item.RuntimeStateUntil = service.AccountRuntimeState(acc, time.Now())
 
 		// 添加窗口费用（仅当启用时）
 		if windowCosts != nil {
@@ -866,6 +872,8 @@ func (h *AccountHandler) List(c *gin.Context) {
 				SchedulerScore:     item.SchedulerScore,
 				SchedulerScores:    item.SchedulerScores,
 				QualityScore:       item.QualityScore,
+				RuntimeState:       item.RuntimeState,
+				RuntimeStateUntil:  item.RuntimeStateUntil,
 				CurrentWindowCost:  item.CurrentWindowCost,
 				ActiveSessions:     item.ActiveSessions,
 				CurrentRPM:         item.CurrentRPM,

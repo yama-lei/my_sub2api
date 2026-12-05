@@ -1,4 +1,5 @@
 import overview from './overview'
+import groupDetail from './groupDetail'
 import channels from './channels'
 import accounts from './accounts'
 import resources from './resources'
@@ -11,6 +12,7 @@ import qoderUsage from './qoderUsage'
 
 export default {
   ...overview,
+  ...groupDetail,
   ...channels,
   ...accounts,
   ...resources,

@@ -41,6 +41,9 @@
               {{ t('admin.usage.userDeletedBadge') }}
             </span>
             <span class="ml-1 text-gray-500 dark:text-gray-400">#{{ row.user_id }}</span>
+            <div v-if="row.user?.username" class="text-xs text-gray-500 dark:text-gray-400" data-testid="usage-username">
+              {{ row.user.username }}
+            </div>
           </div>
         </template>
 

@@ -37,6 +37,7 @@
             >
               <span>{{ u.email }}<span v-if="u.deleted" class="ml-1 text-xs text-gray-400">（{{ t('admin.usage.userDeletedBadge') }}）</span></span>
               <span class="ml-2 text-xs text-gray-400">#{{ u.id }}</span>
+              <span v-if="u.username" class="block text-xs text-gray-500 dark:text-gray-400">{{ u.username }}</span>
             </button>
           </div>
         </div>

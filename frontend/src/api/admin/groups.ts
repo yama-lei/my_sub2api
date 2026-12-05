@@ -470,7 +470,44 @@ export async function getCapacitySummary(): Promise<
   return data
 }
 
+export interface GroupHealthSummary {
+  group_id: number
+  available: number
+  avg_score: number | null
+}
+
+/**
+ * Get available account count and average account score for all active groups
+ */
+export async function getHealthSummary(): Promise<GroupHealthSummary[]> {
+  const { data } = await apiClient.get<GroupHealthSummary[]>('/admin/groups/health-summary')
+  return data
+}
+
+export interface GroupAccountStat {
+  account_id: number
+  account_name: string
+  requests: number
+  total_tokens: number
+  actual_cost: number
+  errors: number
+  p50_ttft_ms: number | null
+  output_tps: number | null
+}
+
+/**
+ * Get what each account served for a group within the time range
+ */
+export async function getAccountStats(id: number, timeRange: string): Promise<GroupAccountStat[]> {
+  const { data } = await apiClient.get<GroupAccountStat[]>(`/admin/groups/${id}/account-stats`, {
+    params: { time_range: timeRange }
+  })
+  return data
+}
+
 export const groupsAPI = {
+  getHealthSummary,
+  getAccountStats,
   list,
   getAll,
   getByPlatform,

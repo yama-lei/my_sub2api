@@ -135,6 +135,20 @@ type GroupStat struct {
 	AccountCost float64 `json:"account_cost"` // 账号成本
 }
 
+// GroupAccountStat is one account's share of a group's traffic.
+type GroupAccountStat struct {
+	AccountID   int64   `json:"account_id"`
+	AccountName string  `json:"account_name"`
+	Requests    int64   `json:"requests"`
+	TotalTokens int64   `json:"total_tokens"`
+	ActualCost  float64 `json:"actual_cost"`
+	// Errors counts failures attributed to the upstream, excluding business limits.
+	Errors    int64    `json:"errors"`
+	P50TTFTMs *float64 `json:"p50_ttft_ms"`
+	// OutputTPS is the median output tokens per second of a request.
+	OutputTPS *float64 `json:"output_tps"`
+}
+
 // UserUsageTrendPoint represents user usage trend data point
 type UserUsageTrendPoint struct {
 	Date       string  `json:"date"`
@@ -169,6 +183,7 @@ type UserSpendingRankingResponse struct {
 type UserBreakdownItem struct {
 	UserID       int64   `json:"user_id"`
 	Email        string  `json:"email"`
+	Username     string  `json:"username"`
 	Requests     int64   `json:"requests"`
 	InputTokens  int64   `json:"input_tokens"`  // 输入 token 累计
 	OutputTokens int64   `json:"output_tokens"` // 输出 token 累计

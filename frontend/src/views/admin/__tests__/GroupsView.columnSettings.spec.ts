@@ -10,6 +10,7 @@ const {
   getModelAllowlistCandidates,
   getUsageSummary,
   getCapacitySummary,
+  getHealthSummary,
   getLiveCapability,
   listAccounts,
   showError,
@@ -23,6 +24,7 @@ const {
   getModelAllowlistCandidates: vi.fn(),
   getUsageSummary: vi.fn(),
   getCapacitySummary: vi.fn(),
+  getHealthSummary: vi.fn(),
   getLiveCapability: vi.fn(),
   listAccounts: vi.fn(),
   showError: vi.fn(),
@@ -58,6 +60,7 @@ vi.mock('@/api/admin', () => ({
       getModelAllowlistCandidates,
       getUsageSummary,
       getCapacitySummary,
+      getHealthSummary,
       getLiveCapability,
       create: vi.fn(),
       update: vi.fn(),
@@ -261,6 +264,7 @@ describe('admin GroupsView column settings', () => {
     getModelAllowlistCandidates.mockResolvedValue([])
     getUsageSummary.mockResolvedValue([])
     getCapacitySummary.mockResolvedValue([])
+    getHealthSummary.mockReset().mockResolvedValue([])
     getLiveCapability.mockResolvedValue({ supported: false })
     listAccounts.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
     isCurrentStep.mockReturnValue(false)
@@ -274,6 +278,7 @@ describe('admin GroupsView column settings', () => {
     expect(getModelAllowlistCandidates).not.toHaveBeenCalled()
     expect(getUsageSummary).not.toHaveBeenCalled()
     expect(getCapacitySummary).not.toHaveBeenCalled()
+    expect(getHealthSummary).not.toHaveBeenCalled()
     expect(listGroups).toHaveBeenCalledWith(
       expect.any(Number),
       expect.any(Number),
@@ -297,6 +302,7 @@ describe('admin GroupsView column settings', () => {
       'rate_multiplier',
       'is_exclusive',
       'account_count',
+      'health',
       'capacity',
       'usage',
       'status',
@@ -323,6 +329,7 @@ describe('admin GroupsView column settings', () => {
       'rate_multiplier',
       'is_exclusive',
       'account_count',
+      'health',
       'status',
       'actions',
     ])
@@ -341,6 +348,7 @@ describe('admin GroupsView column settings', () => {
       'rate_multiplier',
       'is_exclusive',
       'account_count',
+      'health',
       'capacity',
       'status',
       'actions',
@@ -364,6 +372,7 @@ describe('admin GroupsView column settings', () => {
       'rate_multiplier',
       'is_exclusive',
       'account_count',
+      'health',
       'capacity',
       'status',
       'actions',
@@ -387,6 +396,7 @@ describe('admin GroupsView column settings', () => {
       'rate_multiplier',
       'is_exclusive',
       'account_count',
+      'health',
       'capacity',
       'usage',
       'status',
