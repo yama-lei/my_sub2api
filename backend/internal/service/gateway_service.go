@@ -1644,6 +1644,18 @@ func (s *GatewayService) GetCompositeRouteModels(ctx context.Context, groupID *i
 	return s.compositeResolver.ListExactPublicModels(ctx, *groupID, endpoint, includeSystemOne)
 }
 
+// ResolveCompositeModelPlatform resolves the concrete target platform for a model in a composite group.
+func (s *GatewayService) ResolveCompositeModelPlatform(ctx context.Context, groupID *int64, model string) string {
+	if s == nil || s.compositeResolver == nil || groupID == nil || strings.TrimSpace(model) == "" {
+		return ""
+	}
+	decision, err := s.compositeResolver.Resolve(ctx, *groupID, model, CompositeRouteEndpointAny)
+	if err != nil || !decision.Matched {
+		return ""
+	}
+	return strings.TrimSpace(decision.TargetPlatform)
+}
+
 func (s *GatewayService) FilterCompositeCodexModels(ctx context.Context, groupID int64, models []string) ([]string, error) {
 	if s == nil || s.compositeResolver == nil {
 		return models, nil

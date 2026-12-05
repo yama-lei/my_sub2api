@@ -57,5 +57,15 @@ export default {
   deny: 'Deny',
   invalidRequest: 'This authorization request is invalid or incomplete. No access has been granted.',
   invalidRedirect: 'The server returned an unexpected return address. Please reconnect from your client.',
-  consentSubmitFailed: 'Unable to complete authorization. Please try again.'
+  consentSubmitFailed: 'Unable to complete authorization. Please try again.',
+  connectTitle: 'Sign in to {name}',
+  connectPageTitle: 'App sign-in authorization',
+  connectDescription: 'This application wants to sign you in with your account.',
+  connectRedirecting: 'Signing in to {name}…',
+  connectPermProfile: 'Read your account profile (email, username, role)',
+  connectPermKey: 'Create or reuse an API key for this app, billed to your account balance or subscription',
+  connectNoAdminNote: 'This sign-in only grants profile and inference key access, never management access. You can revoke it anytime in Settings.',
+  connectApprove: 'Continue',
+  connectCancel: 'Cancel',
+  connectReturnTo: 'Returns to {origin}'
 }

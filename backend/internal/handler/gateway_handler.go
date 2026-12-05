@@ -1176,20 +1176,20 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 	}
 
 	if platform == service.PlatformComposite {
-		availableModels := h.compositeAvailableModels(c.Request.Context(), groupID, "", true)
+		availableModels, platformByModel := h.compositeAvailableModelsWithPlatforms(c.Request.Context(), groupID, "", true)
 		if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
 			source := availableModels
 			if len(source) == 0 {
 				source = defaultModelIDsForPlatform(service.PlatformComposite)
 			}
-			writeAllowlistedModelsList(c, service.PlatformComposite, apiKey.Group.ModelAllowlist.FilterForListing(source))
+			writeCompositeModelsList(c, apiKey.Group.ModelAllowlist.FilterForListing(source), platformByModel)
 			return
 		}
 		if len(availableModels) > 0 {
-			writeModelsList(c, service.PlatformComposite, availableModels)
+			writeCompositeModelsList(c, availableModels, platformByModel)
 			return
 		}
-		writeModelsList(c, service.PlatformComposite, defaultModelIDsForPlatform(service.PlatformComposite))
+		writeCompositeModelsList(c, defaultModelIDsForPlatform(service.PlatformComposite), platformByModel)
 		return
 	}
 
@@ -1305,11 +1305,17 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 // includeSystemOne adds TypeSafe models, which only work through /v1/systemone;
 // LLM client catalogs (Codex) must exclude them.
 func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *int64, endpoint string, includeSystemOne bool) []string {
+	models, _ := h.compositeAvailableModelsWithPlatforms(ctx, groupID, endpoint, includeSystemOne)
+	return models
+}
+
+func (h *GatewayHandler) compositeAvailableModelsWithPlatforms(ctx context.Context, groupID *int64, endpoint string, includeSystemOne bool) ([]string, map[string]string) {
 	if h == nil || h.gatewayService == nil {
-		return nil
+		return nil, nil
 	}
 	seen := make(map[string]struct{})
 	models := make([]string, 0)
+	platformByModel := make(map[string]string)
 	schedulablePlatforms := h.gatewayService.GetSchedulablePlatforms(ctx, groupID)
 	for _, platform := range domain.CompositePrecedencePlatformIDs() {
 		if platform == service.PlatformTypeSafe && !includeSystemOne {
@@ -1333,6 +1339,7 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 			}
 			seen[model] = struct{}{}
 			models = append(models, model)
+			platformByModel[model] = platform
 		}
 	}
 	// A route can expose a public ID that no account model mapping contains.
@@ -1343,9 +1350,51 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 				seen[model] = struct{}{}
 				models = append(models, model)
 			}
+			if resolved := h.gatewayService.ResolveCompositeModelPlatform(ctx, groupID, model); resolved != "" {
+				platformByModel[model] = resolved
+			}
 		}
 	}
-	return models
+	return models, platformByModel
+}
+
+func inferCompositeModelOwner(modelID string) string {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	switch {
+	case strings.HasPrefix(lower, "claude"):
+		return service.PlatformAnthropic
+	case strings.HasPrefix(lower, "gemini"):
+		return service.PlatformGemini
+	case strings.HasPrefix(lower, "gpt-"), strings.HasPrefix(lower, "o1"), strings.HasPrefix(lower, "o3"), strings.HasPrefix(lower, "o4"), strings.HasPrefix(lower, "codex"):
+		return service.PlatformOpenAI
+	case strings.HasPrefix(lower, "deepseek"):
+		return service.PlatformDeepseek
+	case strings.HasPrefix(lower, "grok"):
+		return service.PlatformGrok
+	default:
+		return service.PlatformComposite
+	}
+}
+
+func writeCompositeModelsList(c *gin.Context, modelIDs []string, platformByModel map[string]string) {
+	models := make([]openai.Model, 0, len(modelIDs))
+	for _, modelID := range modelIDs {
+		owner := ""
+		if platformByModel != nil {
+			owner = strings.TrimSpace(platformByModel[modelID])
+		}
+		if owner == "" {
+			owner = inferCompositeModelOwner(modelID)
+		}
+		models = append(models, openai.Model{
+			ID:          modelID,
+			Object:      "model",
+			OwnedBy:     owner,
+			Type:        "model",
+			DisplayName: modelID,
+		})
+	}
+	writeModelsListResponse(c, models)
 }
 
 func writeModelsList(c *gin.Context, platform string, modelIDs []string) {

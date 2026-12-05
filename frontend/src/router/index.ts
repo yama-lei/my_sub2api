@@ -312,6 +312,17 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/oauth/connect/authorize',
+    name: 'ConnectOAuthAuthorize',
+    component: () => import('@/views/auth/ConnectOAuthAuthorizeView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'App Sign-in Authorization',
+      titleKey: 'mcp.connectPageTitle'
+    }
+  },
+  {
     path: '/profile',
     name: 'Profile',
     component: () => import('@/views/user/ProfileView.vue'),

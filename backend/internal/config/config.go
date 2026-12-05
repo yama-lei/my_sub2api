@@ -120,10 +120,22 @@ type SimpleModeConfig struct {
 	AutoCreateDefaultGroups bool `mapstructure:"auto_create_default_groups" yaml:"auto_create_default_groups"`
 }
 
+// MCPConnectAppConfig describes a first-party or trusted Connect OAuth client.
+// Configured apps show a verified badge, bind a preferred default group when creating
+// inference keys, and support silent re-authentication after initial user approval.
+type MCPConnectAppConfig struct {
+	ClientID          string   `mapstructure:"client_id" yaml:"client_id"`
+	Name              string   `mapstructure:"name" yaml:"name"`
+	RedirectURIs      []string `mapstructure:"redirect_uris" yaml:"redirect_uris"`
+	DefaultGroupID    *int64   `mapstructure:"default_group_id" yaml:"default_group_id"`
+	AllowSilentReauth *bool    `mapstructure:"allow_silent_reauth" yaml:"allow_silent_reauth"`
+}
+
 // MCPConfig fixes the public resource URL used by OAuth discovery and tokens.
 // Setting it is also the explicit opt-in that enables MCP.
 type MCPConfig struct {
-	PublicURL string `mapstructure:"public_url"`
+	PublicURL   string                `mapstructure:"public_url"`
+	ConnectApps []MCPConnectAppConfig `mapstructure:"connect_apps" yaml:"connect_apps"`
 }
 
 // Enabled reports whether the operator opted in to the management MCP endpoint.

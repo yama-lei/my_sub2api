@@ -28,6 +28,23 @@ type MCPOAuthHandler struct {
 }
 
 func NewMCPOAuthHandler(oauth *service.MCPOAuthService, totp *service.TotpService, users *service.UserService, settings *service.SettingService, cfg *config.Config) *MCPOAuthHandler {
+	if oauth != nil && cfg != nil && len(cfg.MCP.ConnectApps) > 0 {
+		apps := make([]service.ConnectAppConfig, 0, len(cfg.MCP.ConnectApps))
+		for _, a := range cfg.MCP.ConnectApps {
+			allowSilent := true
+			if a.AllowSilentReauth != nil {
+				allowSilent = *a.AllowSilentReauth
+			}
+			apps = append(apps, service.ConnectAppConfig{
+				ClientID:          strings.TrimSpace(a.ClientID),
+				Name:              strings.TrimSpace(a.Name),
+				RedirectURIs:      a.RedirectURIs,
+				DefaultGroupID:    a.DefaultGroupID,
+				AllowSilentReauth: allowSilent,
+			})
+		}
+		oauth.SetConnectApps(apps)
+	}
 	return &MCPOAuthHandler{oauth: oauth, totp: totp, users: users, settings: settings, cfg: cfg}
 }
 
@@ -88,19 +105,35 @@ func (h *MCPOAuthHandler) AuthorizationMetadata(c *gin.Context) {
 		mcpOAuthErrorResponse(c, http.StatusServiceUnavailable, "server_error", "MCP authorization page is not configured correctly")
 		return
 	}
+	connectAuthorization, err := connectAuthorizationURL(frontend)
+	if err != nil {
+		mcpOAuthErrorResponse(c, http.StatusServiceUnavailable, "server_error", "Connect authorization page is not configured correctly")
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"issuer": issuer, "authorization_endpoint": authorization,
-		"token_endpoint":           issuer + "/api/v1/mcp/oauth/token",
-		"registration_endpoint":    issuer + "/api/v1/mcp/oauth/register",
-		"revocation_endpoint":      issuer + "/api/v1/mcp/oauth/revoke",
-		"userinfo_endpoint":        issuer + "/api/v1/mcp/oauth/userinfo",
-		"response_types_supported": []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
+		"connect_authorization_endpoint": connectAuthorization,
+		"token_endpoint":                 issuer + "/api/v1/mcp/oauth/token",
+		"registration_endpoint":          issuer + "/api/v1/mcp/oauth/register",
+		"revocation_endpoint":            issuer + "/api/v1/mcp/oauth/revoke",
+		"userinfo_endpoint":              issuer + "/api/v1/mcp/oauth/userinfo",
+		"connect_userinfo_endpoint":      issuer + "/api/v1/connect/userinfo",
+		"connect_key_endpoint":           issuer + "/api/v1/connect/key",
+		"response_types_supported":       []string{"code"}, "grant_types_supported": []string{"authorization_code", "refresh_token"},
 		"code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"none"},
-		"revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{service.MCPOAuthScope},
+		"revocation_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{service.MCPOAuthScope, service.OAuthScopeConnect},
 	})
 }
 
 func mcpAuthorizationURL(frontend string) (string, error) {
+	return oauthFrontendPathURL(frontend, "/oauth/mcp/authorize")
+}
+
+func connectAuthorizationURL(frontend string) (string, error) {
+	return oauthFrontendPathURL(frontend, "/oauth/connect/authorize")
+}
+
+func oauthFrontendPathURL(frontend, path string) (string, error) {
 	u, err := url.Parse(frontend)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(frontend, "#") {
 		return "", errors.New("invalid frontend URL")
@@ -109,7 +142,7 @@ func mcpAuthorizationURL(frontend string) (string, error) {
 	if err := origin.Validate(); err != nil {
 		return "", err
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/oauth/mcp/authorize"
+	u.Path = strings.TrimRight(u.Path, "/") + path
 	u.RawPath = ""
 	return u.String(), nil
 }
@@ -194,6 +227,7 @@ func (h *MCPOAuthHandler) Preview(c *gin.Context) {
 		ResponseType: query.Get("response_type"), ClientID: query.Get("client_id"), RedirectURI: query.Get("redirect_uri"),
 		Scope: query.Get("scope"), State: query.Get("state"), CodeChallenge: query.Get("code_challenge"),
 		CodeChallengeMethod: query.Get("code_challenge_method"), Resource: query.Get("resource"),
+		Prompt: query.Get("prompt"),
 	}
 	consent, err := h.oauth.Preview(c.Request.Context(), subject.UserID, input, resource)
 	if mcpOAuthHandleError(c, err, false) {
@@ -239,7 +273,11 @@ func (h *MCPOAuthHandler) Decide(c *gin.Context) {
 	if mcpOAuthHandleError(c, err, false) {
 		return
 	}
-	middleware.SetAuditAction(c, "user.mcp.authorize")
+	if input.Scope == service.MCPScopeConnect {
+		middleware.SetAuditAction(c, "user.connect.authorize")
+	} else {
+		middleware.SetAuditAction(c, "user.mcp.authorize")
+	}
 	response.Success(c, gin.H{"redirect_url": redirect})
 }
 

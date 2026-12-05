@@ -36,18 +36,24 @@ func RegisterMCPRoutes(v1 *gin.RouterGroup, h *handler.Handlers, audit middlewar
 	handlers = append(handlers,
 		managementmcp.Authenticate(h.MCPOAuth.Service(), allowedOrigins, h.MCPOAuth.ResourceURL),
 		limiter.MCPTransport(), middleware.BackendModeUserGuard(settings))
-	mcp := v1.Group("/mcp", handlers...)
+	mcp := v1.Group("/mcp", append(append([]gin.HandlerFunc(nil), handlers...), managementmcp.RequireManagementScope())...)
 	for _, method := range []string{"POST", "GET", "DELETE"} {
 		mcp.Handle(method, "", gin.WrapH(transport))
 	}
 
-	// Connect: the same resource-bound access token lets an OAuth client identify
-	// the user and create an inference key, without driving code mode. Handlers
-	// are the user router's, so ownership, idempotency and audit stay identical.
-	connect := v1.Group("/mcp/oauth", append(handlers, managementmcp.ConnectAuth(), gin.HandlerFunc(audit))...)
+	// Connect (legacy MCP OAuth path kept for backward compatibility): lets an
+	// OAuth client identify the user and manage its inference key.
+	connectAuth := append(handlers, managementmcp.ConnectAuth(), gin.HandlerFunc(audit))
+	connect := v1.Group("/mcp/oauth", connectAuth...)
 	connect.GET("/userinfo", h.MCPOAuth.UserInfo)
 	connect.GET("/groups", h.APIKey.GetAvailableGroups)
 	connect.POST("/keys", h.APIKey.Create)
+
+	// App Connect (dedicated first-party/third-party sign-in surface, isolated
+	// from management MCP when granted scope=connect).
+	appConnect := v1.Group("/connect", connectAuth...)
+	appConnect.GET("/userinfo", h.MCPOAuth.UserInfo)
+	appConnect.POST("/key", h.APIKey.ProvisionConnectKey(h.MCPOAuth.Service().DefaultGroupIDForConnectApp))
 }
 
 // RegisterMCPOAuthRoutes exposes OAuth discovery and public-client protocol

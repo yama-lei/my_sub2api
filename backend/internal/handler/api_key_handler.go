@@ -4,6 +4,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -355,4 +356,152 @@ func (h *APIKeyHandler) GetUserGroupRates(c *gin.Context) {
 	}
 
 	response.Success(c, rates)
+}
+
+// ConnectKeyRequest configures idempotent API key provisioning for an App Connect OAuth client.
+type ConnectKeyRequest struct {
+	AppName string `json:"app_name"`
+	GroupID *int64 `json:"group_id"`
+	Rotate  bool   `json:"rotate"`
+}
+
+// ProvisionConnectKey creates or reuses an active inference API key for the authenticated
+// Connect OAuth client, preferring the requested group, configured app default group,
+// composite group, OpenAI group, or first active available group.
+// POST /api/v1/connect/key
+func (h *APIKeyHandler) ProvisionConnectKey(defaultGroupFn func(clientID, clientName string) *int64) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		subject, ok := middleware2.GetAuthSubjectFromContext(c)
+		if !ok {
+			response.Unauthorized(c, "User not authenticated")
+			return
+		}
+		var req ConnectKeyRequest
+		if c.Request.Body != nil {
+			if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+				response.BadRequest(c, "Invalid request: "+err.Error())
+				return
+			}
+		}
+		clientID := c.GetString("connect_client_id")
+		clientName := strings.TrimSpace(c.GetString("connect_client_name"))
+		appName := strings.TrimSpace(req.AppName)
+		if appName == "" {
+			appName = clientName
+		}
+		if appName == "" {
+			appName = "Connected App"
+		}
+		if len(appName) > 100 {
+			appName = appName[:100]
+		}
+
+		ctx := c.Request.Context()
+		var selectedGroup *service.Group
+		groups, err := h.apiKeyService.GetAvailableGroups(ctx, subject.UserID)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		activeGroups := make([]service.Group, 0, len(groups))
+		for i := range groups {
+			if groups[i].Status == "" || groups[i].Status == service.StatusAPIKeyActive {
+				activeGroups = append(activeGroups, groups[i])
+			}
+		}
+		findByID := func(id int64) *service.Group {
+			for i := range activeGroups {
+				if activeGroups[i].ID == id {
+					return &activeGroups[i]
+				}
+			}
+			return nil
+		}
+		findByPlatform := func(platform string) *service.Group {
+			for i := range activeGroups {
+				if activeGroups[i].Platform == platform {
+					return &activeGroups[i]
+				}
+			}
+			return nil
+		}
+		if req.GroupID != nil {
+			selectedGroup = findByID(*req.GroupID)
+			if selectedGroup == nil {
+				response.Forbidden(c, "Requested group is not available for this account")
+				return
+			}
+		}
+		if selectedGroup == nil && defaultGroupFn != nil {
+			if defID := defaultGroupFn(clientID, clientName); defID != nil {
+				selectedGroup = findByID(*defID)
+			}
+		}
+		if selectedGroup == nil {
+			selectedGroup = findByPlatform(service.PlatformComposite)
+		}
+		if selectedGroup == nil {
+			selectedGroup = findByPlatform(service.PlatformOpenAI)
+		}
+		if selectedGroup == nil && len(activeGroups) > 0 {
+			selectedGroup = &activeGroups[0]
+		}
+
+		var groupID *int64
+		var groupName, groupPlatform string
+		if selectedGroup != nil {
+			id := selectedGroup.ID
+			groupID = &id
+			groupName = selectedGroup.Name
+			groupPlatform = selectedGroup.Platform
+		}
+
+		// Reuse an existing active, non-expired key with the same app name in the target group.
+		if !req.Rotate {
+			now := time.Now().UTC()
+			if existing, _, listErr := h.apiKeyService.List(ctx, subject.UserID, pagination.PaginationParams{Page: 1, PageSize: 50, SortBy: "created_at", SortOrder: "desc"}, service.APIKeyListFilters{
+				Status:  service.StatusAPIKeyActive,
+				GroupID: groupID,
+			}); listErr == nil {
+				for i := range existing {
+					k := &existing[i]
+					if k.Status != service.StatusAPIKeyActive || !strings.EqualFold(strings.TrimSpace(k.Name), appName) {
+						continue
+					}
+					if k.ExpiresAt != nil && !now.Before(*k.ExpiresAt) {
+						continue
+					}
+					if (groupID == nil && k.GroupID != nil) || (groupID != nil && (k.GroupID == nil || *k.GroupID != *groupID)) {
+						continue
+					}
+					response.Success(c, gin.H{
+						"key":            k.Key,
+						"key_id":         k.ID,
+						"group_id":       groupID,
+						"group_name":     groupName,
+						"group_platform": groupPlatform,
+						"created":        false,
+					})
+					return
+				}
+			}
+		}
+
+		created, err := h.apiKeyService.Create(ctx, subject.UserID, service.CreateAPIKeyRequest{
+			Name:    appName,
+			GroupID: groupID,
+		})
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		response.Success(c, gin.H{
+			"key":            created.Key,
+			"key_id":         created.ID,
+			"group_id":       groupID,
+			"group_name":     groupName,
+			"group_platform": groupPlatform,
+			"created":        true,
+		})
+	}
 }

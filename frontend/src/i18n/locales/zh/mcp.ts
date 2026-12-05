@@ -57,5 +57,15 @@ export default {
   deny: '拒绝',
   invalidRequest: '授权请求无效或不完整，尚未授予任何访问权限。',
   invalidRedirect: '服务器返回了非预期的地址，请从客户端重新发起连接。',
-  consentSubmitFailed: '无法完成授权，请重试。'
+  consentSubmitFailed: '无法完成授权，请重试。',
+  connectTitle: '登录到 {name}',
+  connectPageTitle: '应用登录授权',
+  connectDescription: '该应用请求使用你的账号登录。',
+  connectRedirecting: '正在登录到 {name}…',
+  connectPermProfile: '读取你的账号信息（邮箱、用户名、角色）',
+  connectPermKey: '为你自动创建或复用该应用的专属 API Key，模型与搜索调用按你的账户余额或订阅计费',
+  connectNoAdminNote: '此授权仅用于登录和模型调用，不会授予后台管理权限。你可以随时在“设置 → MCP 连接”中撤销。',
+  connectApprove: '继续登录',
+  connectCancel: '取消',
+  connectReturnTo: '授权后返回：{origin}'
 }

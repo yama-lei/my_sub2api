@@ -1,6 +1,6 @@
 import { apiClient } from './client'
 
-export type MCPAccessScope = 'user' | 'admin'
+export type MCPAccessScope = 'user' | 'admin' | 'connect'
 
 export interface MCPGrant {
   id: string
@@ -24,6 +24,7 @@ export interface MCPAuthorization {
   code_challenge: string
   code_challenge_method: string
   resource?: string
+  prompt?: string
 }
 
 export interface MCPConsent {
@@ -31,7 +32,9 @@ export interface MCPConsent {
   client_name: string
   redirect_uri: string
   resource: string
-  scope: 'mcp'
+  scope: 'mcp' | 'connect'
+  trusted?: boolean
+  auto_redirect_url?: string
 }
 
 export interface MCPAuthorizationDecision {

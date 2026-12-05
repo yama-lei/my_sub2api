@@ -22,7 +22,9 @@ import (
 const (
 	MCPScopeUser           = "user"
 	MCPScopeAdmin          = "admin"
+	MCPScopeConnect        = "connect"
 	MCPOAuthScope          = "mcp"
+	OAuthScopeConnect      = "connect"
 	MCPOAuthGrantLimit     = 20
 	MCPOAuthAccessLifetime = 10 * time.Minute
 	MCPOAuthCodeLifetime   = 5 * time.Minute
@@ -80,6 +82,7 @@ type MCPOAuthAuthorizeInput struct {
 	CodeChallenge       string `json:"code_challenge"`
 	CodeChallengeMethod string `json:"code_challenge_method"`
 	Resource            string `json:"resource"`
+	Prompt              string `json:"prompt"`
 }
 
 type MCPOAuthConsentInput struct {
@@ -90,11 +93,13 @@ type MCPOAuthConsentInput struct {
 }
 
 type MCPOAuthConsent struct {
-	ClientID    string `json:"client_id"`
-	ClientName  string `json:"client_name"`
-	RedirectURI string `json:"redirect_uri"`
-	Resource    string `json:"resource"`
-	Scope       string `json:"scope"`
+	ClientID        string `json:"client_id"`
+	ClientName      string `json:"client_name"`
+	RedirectURI     string `json:"redirect_uri"`
+	Resource        string `json:"resource"`
+	Scope           string `json:"scope"`
+	Trusted         bool   `json:"trusted,omitempty"`
+	AutoRedirectURL string `json:"auto_redirect_url,omitempty"`
 }
 
 type MCPOAuthGrant struct {
@@ -115,6 +120,8 @@ type MCPOAuthGrant struct {
 
 type MCPPrincipal struct {
 	GrantID     string
+	ClientID    string
+	ClientName  string
 	UserID      int64
 	Role        string
 	Scope       string
@@ -174,13 +181,65 @@ type MCPOAuthRepository interface {
 	RevokeUserGrants(context.Context, int64, time.Time) error
 }
 
+// ConnectAppConfig mirrors config.MCPConnectAppConfig without creating a service->config cycle.
+type ConnectAppConfig struct {
+	ClientID          string
+	Name              string
+	RedirectURIs      []string
+	DefaultGroupID    *int64
+	AllowSilentReauth bool
+}
+
 type MCPOAuthService struct {
-	repo  MCPOAuthRepository
-	users UserRepository
+	repo        MCPOAuthRepository
+	users       UserRepository
+	connectApps []ConnectAppConfig
 }
 
 func NewMCPOAuthService(repo MCPOAuthRepository, users UserRepository) *MCPOAuthService {
 	return &MCPOAuthService{repo: repo, users: users}
+}
+
+// SetConnectApps registers optional first-party/trusted Connect OAuth apps.
+func (s *MCPOAuthService) SetConnectApps(apps []ConnectAppConfig) {
+	s.connectApps = append([]ConnectAppConfig(nil), apps...)
+}
+
+// DefaultGroupIDForConnectApp resolves a configured default group for a Connect client.
+func (s *MCPOAuthService) DefaultGroupIDForConnectApp(clientID, clientName string) *int64 {
+	for i := range s.connectApps {
+		app := &s.connectApps[i]
+		if app.DefaultGroupID == nil {
+			continue
+		}
+		if (app.ClientID != "" && app.ClientID == clientID) || (app.Name != "" && strings.EqualFold(app.Name, clientName)) {
+			id := *app.DefaultGroupID
+			return &id
+		}
+	}
+	return nil
+}
+
+func (s *MCPOAuthService) matchConnectApp(clientID, redirectURI string) *ConnectAppConfig {
+	for i := range s.connectApps {
+		app := &s.connectApps[i]
+		if app.ClientID != "" && app.ClientID == clientID {
+			return app
+		}
+		if redirectURI != "" && containsMCPString(app.RedirectURIs, redirectURI) {
+			return app
+		}
+	}
+	return nil
+}
+
+func isConnectScope(scope string) bool {
+	for _, field := range strings.Fields(scope) {
+		if field == OAuthScopeConnect {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *MCPOAuthService) Register(ctx context.Context, input MCPOAuthRegisterInput) (*MCPOAuthClient, error) {
@@ -276,8 +335,22 @@ func (s *MCPOAuthService) encodeClientID(ctx context.Context, nonce string, clai
 }
 
 // client verifies a client ID and returns its metadata. IDs that were not
-// issued by this server yield ErrMCPOAuthNotFound.
+// issued by this server (nor configured as a Connect app) yield ErrMCPOAuthNotFound.
 func (s *MCPOAuthService) client(ctx context.Context, id string) (*mcpOAuthClientClaims, error) {
+	for i := range s.connectApps {
+		app := &s.connectApps[i]
+		if app.ClientID != "" && app.ClientID == id {
+			digests := make([]string, 0, len(app.RedirectURIs))
+			for _, uri := range app.RedirectURIs {
+				digests = append(digests, mcpOAuthRedirectDigest(uri))
+			}
+			return &mcpOAuthClientClaims{
+				Name:            app.Name,
+				RedirectDigests: digests,
+				GrantTypes:      []string{"authorization_code"},
+			}, nil
+		}
+	}
 	if len(id) > mcpOAuthClientIDMaxLength || !strings.HasPrefix(id, mcpOAuthClientIDPrefix) {
 		return nil, ErrMCPOAuthNotFound
 	}
@@ -417,12 +490,105 @@ func (s *MCPOAuthService) validateAuthorization(ctx context.Context, userID int6
 	return client, user, nil
 }
 
-func (s *MCPOAuthService) Preview(ctx context.Context, userID int64, input MCPOAuthAuthorizeInput, resource string) (*MCPOAuthConsent, error) {
-	client, _, err := s.validateAuthorization(ctx, userID, input, resource)
+// findActiveConnectGrants returns active, non-invalidated connect grants for this
+// user that match the same client name and exact redirect URI.
+func (s *MCPOAuthService) findActiveConnectGrants(ctx context.Context, user *User, clientName, redirectURI string, now time.Time) ([]*MCPOAuthGrant, error) {
+	grants, err := s.repo.ListGrants(ctx, user.ID)
 	if err != nil {
 		return nil, err
 	}
-	return &MCPOAuthConsent{ClientID: input.ClientID, ClientName: client.Name, RedirectURI: input.RedirectURI, Resource: resource, Scope: MCPOAuthScope}, nil
+	var matched []*MCPOAuthGrant
+	for _, grant := range grants {
+		if grant == nil || grant.Scope != MCPScopeConnect || grant.RevokedAt != nil || !now.Before(grant.ExpiresAt) || mcpGrantInvalidated(grant, user) {
+			continue
+		}
+		if grant.ClientName != clientName {
+			continue
+		}
+		prior, err := s.client(ctx, grant.ClientID)
+		if err != nil || prior == nil || !prior.allowsRedirect(redirectURI) {
+			continue
+		}
+		matched = append(matched, grant)
+	}
+	return matched, nil
+}
+
+func (s *MCPOAuthService) Preview(ctx context.Context, userID int64, input MCPOAuthAuthorizeInput, resource string) (*MCPOAuthConsent, error) {
+	client, user, err := s.validateAuthorization(ctx, userID, input, resource)
+	if err != nil {
+		return nil, err
+	}
+	if !isConnectScope(input.Scope) {
+		return &MCPOAuthConsent{ClientID: input.ClientID, ClientName: client.Name, RedirectURI: input.RedirectURI, Resource: resource, Scope: MCPOAuthScope}, nil
+	}
+	app := s.matchConnectApp(input.ClientID, input.RedirectURI)
+	consent := &MCPOAuthConsent{
+		ClientID:    input.ClientID,
+		ClientName:  client.Name,
+		RedirectURI: input.RedirectURI,
+		Resource:    resource,
+		Scope:       OAuthScopeConnect,
+		Trusted:     app != nil,
+	}
+	// Returning users who already approved this Connect app for the exact redirect URI
+	// silently skip consent unless prompt=consent is explicitly requested (or disabled by config).
+	allowSilent := app == nil || app.AllowSilentReauth
+	if allowSilent && strings.TrimSpace(input.Prompt) != "consent" {
+		now := time.Now().UTC()
+		existing, err := s.findActiveConnectGrants(ctx, user, client.Name, input.RedirectURI, now)
+		if err == nil && len(existing) > 0 {
+			redirectURL, err := s.issueConnectAuthorization(ctx, client, user, input, resource, existing, now)
+			if err != nil {
+				return nil, err
+			}
+			consent.AutoRedirectURL = redirectURL
+		}
+	}
+	return consent, nil
+}
+
+func (s *MCPOAuthService) issueConnectAuthorization(ctx context.Context, client *mcpOAuthClientClaims, user *User, auth MCPOAuthAuthorizeInput, resource string, existing []*MCPOAuthGrant, now time.Time) (string, error) {
+	// Replace any previous connect grant for this (user, app, redirect_uri) so repeated
+	// sign-ins keep a single active connection and never exhaust MCPOAuthGrantLimit.
+	for _, old := range existing {
+		if err := s.repo.RevokeGrant(ctx, user.ID, old.ID, now); err != nil && !errors.Is(err, ErrMCPOAuthNotFound) {
+			return "", err
+		}
+	}
+	id, err := mcpOAuthSecret("")
+	if err != nil {
+		return "", err
+	}
+	rawCode, err := mcpOAuthSecret("mcp_code_")
+	if err != nil {
+		return "", err
+	}
+	grant := &MCPOAuthGrant{
+		ID: id, ClientID: auth.ClientID, ClientName: client.Name,
+		UserID: user.ID, TokenVersion: resolvedTokenVersion(user), Resource: resource,
+		Scope: MCPScopeConnect, ReadOnly: false, CreatedAt: now, ExpiresAt: now.Add(MCPOAuthGrantLifetime),
+	}
+	code := &MCPOAuthCode{
+		Hash: hashMCPOAuthSecret(rawCode), GrantID: grant.ID, ClientID: grant.ClientID,
+		RedirectURI: auth.RedirectURI, Resource: resource, CodeChallenge: auth.CodeChallenge,
+		ExpiresAt: now.Add(MCPOAuthCodeLifetime),
+	}
+	if err := s.repo.CreateAuthorization(ctx, grant, code, MCPOAuthGrantLimit); err != nil {
+		return "", err
+	}
+	redirect, _ := url.Parse(auth.RedirectURI)
+	query := redirect.Query()
+	query.Del("code")
+	query.Del("error")
+	query.Del("error_description")
+	query.Del("state")
+	if auth.State != "" {
+		query.Set("state", auth.State)
+	}
+	query.Set("code", rawCode)
+	redirect.RawQuery = query.Encode()
+	return redirect.String(), nil
 }
 
 func (s *MCPOAuthService) Decide(ctx context.Context, userID int64, input MCPOAuthConsentInput, resource string) (string, error) {
@@ -444,6 +610,11 @@ func (s *MCPOAuthService) Decide(ctx context.Context, userID int64, input MCPOAu
 		query.Set("error", "access_denied")
 		redirect.RawQuery = query.Encode()
 		return redirect.String(), nil
+	}
+	if input.Scope == MCPScopeConnect || isConnectScope(input.Authorization.Scope) {
+		now := time.Now().UTC()
+		existing, _ := s.findActiveConnectGrants(ctx, user, client.Name, input.Authorization.RedirectURI, now)
+		return s.issueConnectAuthorization(ctx, client, user, input.Authorization, resource, existing, now)
 	}
 	if input.Scope == "" {
 		input.Scope = MCPScopeUser
@@ -488,9 +659,9 @@ func (s *MCPOAuthService) Token(ctx context.Context, input MCPOAuthTokenInput, r
 	if err != nil {
 		return nil, err
 	}
-	// A token request may not ask for more than the granted "mcp" scope.
-	if fields := strings.Fields(input.Scope); len(fields) > 1 || (len(fields) == 1 && fields[0] != MCPOAuthScope) {
-		return nil, mcpOAuthError("invalid_scope", "Only the mcp OAuth scope is supported")
+	// A token request may not ask for more than the granted OAuth scope.
+	if fields := strings.Fields(input.Scope); len(fields) > 1 || (len(fields) == 1 && fields[0] != MCPOAuthScope && fields[0] != OAuthScopeConnect) {
+		return nil, mcpOAuthError("invalid_scope", "Only the mcp or connect OAuth scope is supported")
 	}
 	if input.GrantType != "authorization_code" && input.GrantType != "refresh_token" {
 		return nil, mcpOAuthError("unsupported_grant_type", "Unsupported grant type")
@@ -547,8 +718,16 @@ func (s *MCPOAuthService) Token(ctx context.Context, input MCPOAuthTokenInput, r
 		}
 		return nil, err
 	}
+	expectedOAuthScope := MCPOAuthScope
+	if grant.Scope == MCPScopeConnect {
+		expectedOAuthScope = OAuthScopeConnect
+	}
+	if fields := strings.Fields(input.Scope); len(fields) == 1 && fields[0] != expectedOAuthScope {
+		return nil, mcpOAuthError("invalid_scope", "Requested scope does not match the authorization grant")
+	}
 	now := time.Now().UTC()
-	result, access, refresh, err := newMCPOAuthTokens(grant, now, containsMCPString(client.GrantTypes, "refresh_token"))
+	includeRefresh := grant.Scope != MCPScopeConnect && containsMCPString(client.GrantTypes, "refresh_token")
+	result, access, refresh, err := newMCPOAuthTokens(grant, now, includeRefresh)
 	if err != nil {
 		return nil, err
 	}
@@ -575,7 +754,11 @@ func newMCPOAuthTokens(grant *MCPOAuthGrant, now time.Time, includeRefresh bool)
 	if grant.ExpiresAt.Before(expiresAt) {
 		expiresAt = grant.ExpiresAt
 	}
-	result := &MCPOAuthTokenResponse{AccessToken: access, TokenType: "Bearer", ExpiresIn: int64(expiresAt.Sub(now) / time.Second), Scope: MCPOAuthScope}
+	oauthScope := MCPOAuthScope
+	if grant.Scope == MCPScopeConnect {
+		oauthScope = OAuthScopeConnect
+	}
+	result := &MCPOAuthTokenResponse{AccessToken: access, TokenType: "Bearer", ExpiresIn: int64(expiresAt.Sub(now) / time.Second), Scope: oauthScope}
 	accessRecord := &MCPOAuthCredential{Hash: hashMCPOAuthSecret(access), GrantID: grant.ID, Kind: "access", ExpiresAt: expiresAt}
 	var refreshRecord *MCPOAuthCredential
 	if includeRefresh {
@@ -602,7 +785,7 @@ func validMCPCodeVerifier(value string) bool {
 }
 
 func (s *MCPOAuthService) validateGrant(ctx context.Context, grant *MCPOAuthGrant) (*User, error) {
-	if grant == nil || grant.RevokedAt != nil || !time.Now().Before(grant.ExpiresAt) || (grant.Scope != MCPScopeUser && grant.Scope != MCPScopeAdmin) {
+	if grant == nil || grant.RevokedAt != nil || !time.Now().Before(grant.ExpiresAt) || (grant.Scope != MCPScopeUser && grant.Scope != MCPScopeAdmin && grant.Scope != MCPScopeConnect) {
 		return nil, ErrMCPOAuthInvalidToken
 	}
 	user, err := s.users.GetByID(ctx, grant.UserID)
@@ -656,7 +839,7 @@ func (s *MCPOAuthService) Authenticate(ctx context.Context, raw string) (*MCPPri
 			return nil, err
 		}
 	}
-	return &MCPPrincipal{GrantID: grant.ID, UserID: user.ID, Role: user.Role, Scope: grant.Scope,
+	return &MCPPrincipal{GrantID: grant.ID, ClientID: grant.ClientID, ClientName: grant.ClientName, UserID: user.ID, Role: user.Role, Scope: grant.Scope,
 		ReadOnly: grant.ReadOnly, Concurrency: user.Concurrency, Email: user.Email, Resource: grant.Resource}, nil
 }
 

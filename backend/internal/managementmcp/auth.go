@@ -87,18 +87,37 @@ func DispatchAuth(admin bool) gin.HandlerFunc {
 	}
 }
 
-// ConnectAuth gates the small REST surface under /api/v1/mcp/oauth that lets an
-// OAuth client (such as a third-party app signing users in with sub2api) read
-// who the user is and provision its own inference key. The same grant rules as
-// MCP tools apply: user or admin scope, and read-only grants may only GET.
+// RequireManagementScope blocks non-management grants (such as App Connect
+// `scope=connect` tokens) from entering the /api/v1/mcp transport at all.
+func RequireManagementScope() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		identity, _ := c.Request.Context().Value(requestKey{}).(*authenticatedRequest)
+		if identity == nil || identity.principal == nil ||
+			(identity.principal.Scope != service.MCPScopeUser && identity.principal.Scope != service.MCPScopeAdmin) {
+			middleware.AbortWithError(c, http.StatusForbidden, "MCP_FORBIDDEN", "OAuth grant is not authorized for management MCP")
+			return
+		}
+		c.Next()
+	}
+}
+
+// ConnectAuth gates the small REST surface under /api/v1/connect and /api/v1/mcp/oauth
+// that lets an OAuth client (such as a first-party or third-party app signing users in
+// with sub2api) read who the user is and provision/reuse its own inference key.
+// Both dedicated `connect` grants and non-read-only management grants are permitted;
+// `connect` grants remain strictly forbidden on /api/v1/mcp management routes.
 func ConnectAuth() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		identity, _ := c.Request.Context().Value(requestKey{}).(*authenticatedRequest)
 		spec := ToolSpec{Name: "connect", Method: c.Request.Method, Path: c.FullPath(), ReadOnly: c.Request.Method == http.MethodGet}
-		if identity == nil || !toolAllowed(identity.principal, spec) {
+		allowed := identity != nil && identity.principal != nil && identity.principal.UserID > 0 &&
+			(identity.principal.Scope == service.MCPScopeConnect || toolAllowed(identity.principal, spec))
+		if !allowed {
 			middleware.AbortWithError(c, http.StatusForbidden, "MCP_FORBIDDEN", "OAuth grant does not allow this operation")
 			return
 		}
+		c.Set("connect_client_id", identity.principal.ClientID)
+		c.Set("connect_client_name", identity.principal.ClientName)
 		middleware.SetAuditExtra(c, map[string]any{"mcp_grant_id": identity.principal.GrantID, "mcp_tool": spec.Name})
 		c.Next()
 	}
