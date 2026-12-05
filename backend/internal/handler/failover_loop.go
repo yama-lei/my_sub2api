@@ -204,15 +204,19 @@ func (s *FailoverState) HandleFailoverError(
 		return FailoverCanceled
 	}
 	s.LastFailoverErr = failoverErr
-	// The upstream failed this attempt: it counts against the account score.
-	service.ReportAccountHealthFailure(accountID)
 	if failoverErr == nil || !failoverErr.ShouldRetryNextAccount() {
+		service.ReportAccountHealthFailure(accountID)
 		return FailoverExhausted
 	}
 
 	// 同账号重试不算切换账号，粘性会话仅在实际切换时强制缓存计费。
 	retryCount := s.SameAccountRetryCount[accountID]
 	sameAccountRetry := sameAccountRetryAllowed(failoverErr, retryCount, retryLimit)
+	if !sameAccountRetry {
+		// Only count a failure once the account stops retrying (avoid counting
+		// a single pool-mode request's N retries as N separate EWMA failures).
+		service.ReportAccountHealthFailure(accountID)
+	}
 	if needForceCacheBilling(s.hasBoundSession, failoverErr, sameAccountRetry) {
 		s.ForceCacheBilling = true
 	}

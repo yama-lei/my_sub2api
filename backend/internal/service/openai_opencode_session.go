@@ -145,6 +145,50 @@ func applyOpenCodeUpstreamUserAgent(account *Account, targetURL string, headers 
 	headers.Set("User-Agent", userAgent)
 }
 
+var botFlaggedScriptingUAPrefixes = []string{
+	"python-urllib/",
+	"curl/",
+	"wget/",
+	"go-http-client/",
+	"libwww-perl/",
+	"java/",
+}
+
+func isBotFlaggedScriptingUA(ua string) bool {
+	lower := strings.ToLower(strings.TrimSpace(ua))
+	if lower == "" {
+		return false
+	}
+	for _, prefix := range botFlaggedScriptingUAPrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizeOpenAIAPIKeyUserAgent replaces scripting-library default User-Agent
+// headers (e.g. Python-urllib/3.13) that trigger Cloudflare WAF error 1010
+// (HTTP 403) on upstream API-key relays. Accounts with an explicit custom UA
+// or Codex OAuth protocol (which enforces its own canonical UA) are untouched.
+func sanitizeOpenAIAPIKeyUserAgent(account *Account, headers http.Header) {
+	if headers == nil || account == nil || account.UsesOpenAICodexProtocol() {
+		return
+	}
+	if strings.TrimSpace(account.GetOpenAIUserAgent()) != "" {
+		return
+	}
+	if !isBotFlaggedScriptingUA(headers.Get("User-Agent")) {
+		return
+	}
+	for key := range headers {
+		if strings.EqualFold(key, "User-Agent") {
+			delete(headers, key)
+		}
+	}
+	headers.Set("User-Agent", CodexCanonicalUserAgent())
+}
+
 func resolveOpenCodeSessionID(c *gin.Context, headers http.Header, generate bool, bodies ...[]byte) string {
 	if c != nil && c.Request != nil {
 		if sessionID := sanitizeSessionID(c.GetHeader(openCodeSessionHeader)); sessionID != "" {

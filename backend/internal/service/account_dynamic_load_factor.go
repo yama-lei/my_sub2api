@@ -35,14 +35,16 @@ const (
 	defaultDynamicLoadMinRatio     = 0.2
 	defaultDynamicLoadStickyEscape = 0.3
 
-	// dynamicLoadEWMAAlpha weights each new request result.
-	dynamicLoadEWMAAlpha = 0.15
-	// dynamicLoadMinSamples avoids reacting to a single slow request.
-	dynamicLoadMinSamples = 5
+	// dynamicLoadEWMAAlpha weights each new request result (~20-request smoothing).
+	dynamicLoadEWMAAlpha = 0.05
+	// dynamicLoadMinSamples avoids reacting to a brief burst of slow/failed requests.
+	dynamicLoadMinSamples = 10
 	// dynamicLoadRecoveryTau is the time constant over which a quiet account's
-	// penalty decays back toward healthy, so a demoted account that receives
-	// little traffic still gets retried eventually.
-	dynamicLoadRecoveryTau = 10 * time.Minute
+	// penalty decays back toward healthy, slow enough to prevent crash/rebound flapping.
+	dynamicLoadRecoveryTau = 30 * time.Minute
+	// dynamicLoadStickyEscapeCooldown paces sticky-session evictions per degraded
+	// account so sessions migrate gradually instead of stampeding onto one peer.
+	dynamicLoadStickyEscapeCooldown = 30 * time.Second
 )
 
 // DynamicLoadFactorConfig is the parsed per-account configuration.
@@ -92,26 +94,36 @@ func (a *Account) DynamicLoadFactorConfig() DynamicLoadFactorConfig {
 
 // SchedulingLoadFactor is the load factor used for load-aware scheduling: the
 // configured EffectiveLoadFactor, scaled down by recent health when the account
-// opts into the dynamic load factor.
+// opts into the dynamic load factor, and gently derated for OpenAI OAuth
+// accounts once 5h or 7d quota usage reaches 80% (never dropping to 0).
 func (a *Account) SchedulingLoadFactor() int {
 	base := a.EffectiveLoadFactor()
 	if a == nil {
 		return base
 	}
+	now := time.Now()
+	quotaRatio := openAIQuotaDeratingRatio(a, now)
 	cfg := a.DynamicLoadFactorConfig()
 	if !cfg.Enabled {
-		return base
+		if quotaRatio >= 1.0 {
+			return base
+		}
+		return max(1, int(math.Round(float64(base)*quotaRatio)))
 	}
-	now := time.Now()
 	state := accountLoadHealth.state(a.ID, cfg, now)
 	score := computeAccountScore(cfg, state, loadAccountScoreComponents(a.ID, now))
-	effective := scoreLoadFactorValue(base, cfg, score.Score)
+	ratio := scoreLoadRatio(cfg, score.Score)
+	if quotaRatio < 1.0 {
+		ratio = math.Max(cfg.MinRatio, ratio*quotaRatio)
+	}
+	effective := max(1, int(math.Round(float64(base)*ratio)))
 	accountLoadHealth.noteEffective(a.ID, base, effective, state, score.Score)
 	return effective
 }
 
 // shouldEscapeStickyForDynamicLoad reports whether a sticky session bound to
 // this account should be re-scheduled because the account is degraded.
+// Evictions are paced per account to prevent a thundering herd onto a single peer.
 func shouldEscapeStickyForDynamicLoad(account *Account) bool {
 	if account == nil {
 		return false
@@ -127,6 +139,9 @@ func shouldEscapeStickyForDynamicLoad(account *Account) bool {
 	}
 	score := computeAccountScore(cfg, state, loadAccountScoreComponents(account.ID, now))
 	if score.Score > cfg.StickyEscapeHealth*100 {
+		return false
+	}
+	if !accountLoadHealth.tryConsumeStickyEscape(account.ID, now) {
 		return false
 	}
 	slog.Info("dynamic_load_factor_sticky_escape",
@@ -183,8 +198,15 @@ func (a *Account) DynamicLoadState() *AccountDynamicLoadState {
 		ts := state.LastSampleAt.Unix()
 		out.LastSampleAt = &ts
 	}
+	quotaRatio := openAIQuotaDeratingRatio(a, now)
 	if cfg.Enabled {
-		out.EffectiveFactor = scoreLoadFactorValue(base, cfg, score.Score)
+		ratio := scoreLoadRatio(cfg, score.Score)
+		if quotaRatio < 1.0 {
+			ratio = math.Max(cfg.MinRatio, ratio*quotaRatio)
+		}
+		out.EffectiveFactor = max(1, int(math.Round(float64(base)*ratio)))
+	} else if quotaRatio < 1.0 {
+		out.EffectiveFactor = max(1, int(math.Round(float64(base)*quotaRatio)))
 	}
 	return out
 }
@@ -205,6 +227,7 @@ type accountLoadHealthStat struct {
 	samples       int64
 	updatedAt     time.Time
 	lastEffective int
+	lastEscapeAt  time.Time
 }
 
 type accountLoadHealthSnapshot struct {
@@ -277,11 +300,7 @@ func (t *accountLoadHealthTracker) report(accountID int64, ttftGoodMs float64, s
 	if !success {
 		sample = 1
 	}
-	if st.samples == 0 {
-		errRate = sample
-	} else {
-		errRate = dynamicLoadEWMAAlpha*sample + (1-dynamicLoadEWMAAlpha)*errRate
-	}
+	errRate = dynamicLoadEWMAAlpha*sample + (1-dynamicLoadEWMAAlpha)*errRate
 	if firstTokenMs != nil && *firstTokenMs > 0 {
 		v := float64(*firstTokenMs)
 		if st.hasTTFT {
@@ -328,15 +347,31 @@ func (t *accountLoadHealthTracker) state(accountID int64, cfg DynamicLoadFactorC
 }
 
 func computeDynamicLoadHealth(cfg DynamicLoadFactorConfig, ttftMs float64, hasTTFT bool, errorRate float64) float64 {
-	ttftScore := 1.0
-	if hasTTFT && cfg.TTFTBadMs > cfg.TTFTGoodMs {
-		ttftScore = 1 - clamp01((ttftMs-cfg.TTFTGoodMs)/(cfg.TTFTBadMs-cfg.TTFTGoodMs))
-	}
 	errorScore := 1.0
 	if cfg.ErrorRateBad > 0 {
 		errorScore = 1 - clamp01(errorRate/cfg.ErrorRateBad)
 	}
-	return math.Min(ttftScore, errorScore)
+	if hasTTFT && cfg.TTFTBadMs > cfg.TTFTGoodMs {
+		ttftScore := 1 - clamp01((ttftMs-cfg.TTFTGoodMs)/(cfg.TTFTBadMs-cfg.TTFTGoodMs))
+		// Slow TTFT alone lowers health by at most 30%, while severe error rates
+		// scale smoothly all the way to 0 without stale TTFT masking failures.
+		return errorScore * (accountHealthWeightError + accountHealthWeightTTFT*ttftScore)
+	}
+	return errorScore
+}
+
+func (t *accountLoadHealthTracker) tryConsumeStickyEscape(accountID int64, now time.Time) bool {
+	if t == nil || accountID <= 0 {
+		return false
+	}
+	st := t.get(accountID)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.lastEscapeAt.IsZero() && now.Sub(st.lastEscapeAt) < dynamicLoadStickyEscapeCooldown {
+		return false
+	}
+	st.lastEscapeAt = now
+	return true
 }
 
 // noteEffective logs when an account's effective load factor changes so the

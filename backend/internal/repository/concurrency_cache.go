@@ -997,14 +997,17 @@ func (c *concurrencyCache) GetAccountsLoadBatch(ctx context.Context, accounts []
 			waitingCount = v
 		}
 		loadRate := 0
+		loadRatio := 0.0
 		if ac.maxConcurrency > 0 {
 			loadRate = (currentConcurrency + waitingCount) * 100 / ac.maxConcurrency
+			loadRatio = float64(currentConcurrency+waitingCount) / float64(ac.maxConcurrency)
 		}
 		loadMap[ac.id] = &service.AccountLoadInfo{
 			AccountID:          ac.id,
 			CurrentConcurrency: currentConcurrency,
 			WaitingCount:       waitingCount,
 			LoadRate:           loadRate,
+			LoadRatio:          loadRatio,
 		}
 	}
 

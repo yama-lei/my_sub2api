@@ -115,14 +115,19 @@ func (r *accountQualityRepository) UsageStats(ctx context.Context, accountIDs []
 	return out, rows.Err()
 }
 
-// ProviderErrorStats counts failures the upstream is responsible for. Client
-// errors, platform-side rejections and business limits are excluded.
+// ProviderErrorStats counts unrecovered failures the upstream is responsible for.
+// Client errors, platform-side rejections, business limits, recovered retries
+// (status_code=200), model/parameter mismatches (400/404), client disconnects
+// (499), and local concurrency/queue 429s (not from upstream 429) are excluded.
 func (r *accountQualityRepository) ProviderErrorStats(ctx context.Context, accountIDs []int64, since time.Time) (map[int64]*service.AccountErrorQualityStats, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT account_id, COUNT(*)
 		FROM ops_error_logs
 		WHERE account_id = ANY($1) AND created_at >= $2
 			AND error_owner = 'provider' AND NOT is_business_limited
+			AND COALESCE(status_code, 0) NOT IN (200, 400, 404, 499)
+			AND COALESCE(upstream_status_code, status_code, 0) NOT IN (400, 404)
+			AND NOT (status_code = 429 AND COALESCE(upstream_status_code, 0) <> 429)
 		GROUP BY account_id
 	`, pq.Array(accountIDs), since)
 	if err != nil {

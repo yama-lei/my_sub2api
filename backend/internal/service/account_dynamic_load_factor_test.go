@@ -45,45 +45,69 @@ func TestDynamicLoadFactorScalesWithTTFT(t *testing.T) {
 	t.Cleanup(resetAccountLoadHealthForTest)
 	acc := dynamicLoadTestAccount(3, map[string]any{AccountExtraDynamicLoadFactorEnabled: true})
 
-	// Only the short component exists, so raw = 100*health, blended with the
-	// prior 90 (weight 20) over 10 samples.
-	feedLoadHealth(accountLoadHealth, 3, 10, true, 3000, time.Now())
-	// health 1: score (1800+1000)/30 = 93.3 -> ratio 1.037 -> 20.7
-	require.Equal(t, 21, acc.SchedulingLoadFactor(), "healthy TTFT earns a small bonus")
+	// Healthy TTFT keeps full base load factor without boosting above 1.0x.
+	feedLoadHealth(accountLoadHealth, 3, 20, true, 3000, time.Now())
+	require.Equal(t, 20, acc.SchedulingLoadFactor(), "healthy TTFT stays at 1.0x base without magnet boost")
 
 	resetAccountLoadHealthForTest()
-	// Midway between good (4s) and bad (15s): health 0.5 -> score 76.7 -> ratio 0.852.
-	feedLoadHealth(accountLoadHealth, 3, 10, true, 9500, time.Now())
-	require.Equal(t, 17, acc.SchedulingLoadFactor())
-	require.False(t, shouldEscapeStickyForDynamicLoad(acc))
-
-	resetAccountLoadHealthForTest()
-	// health 0 over 10 samples: score 60, the prior still holds it up.
-	feedLoadHealth(accountLoadHealth, 3, 10, true, 60000, time.Now())
-	require.Equal(t, 13, acc.SchedulingLoadFactor())
-	require.False(t, shouldEscapeStickyForDynamicLoad(acc))
-
-	resetAccountLoadHealthForTest()
-	// Many slow samples overwhelm the prior: score 1800/220 = 8.2.
+	// Slow TTFT with 0% errors gives a gentle penalty (weighted 0.7*1 + 0.3*0 = 0.7)
+	// and does not nuke a healthy reasoning account or trigger sticky escape.
 	feedLoadHealth(accountLoadHealth, 3, 200, true, 60000, time.Now())
-	require.Equal(t, 4, acc.SchedulingLoadFactor(), "floors at min_ratio")
-	require.True(t, shouldEscapeStickyForDynamicLoad(acc))
+	require.Equal(t, 16, acc.SchedulingLoadFactor())
+	require.False(t, shouldEscapeStickyForDynamicLoad(acc))
 }
 
-func TestDynamicLoadFactorErrorRate(t *testing.T) {
+func TestDynamicLoadFactorErrorRateSmoothNoCliffAndEscapePaced(t *testing.T) {
 	resetAccountLoadHealthForTest()
 	t.Cleanup(resetAccountLoadHealthForTest)
 	acc := dynamicLoadTestAccount(4, map[string]any{AccountExtraDynamicLoadFactorEnabled: true})
 	now := time.Now()
-	feedLoadHealth(accountLoadHealth, 4, 5, true, 2000, now)
-	feedLoadHealth(accountLoadHealth, 4, 10, false, 0, now)
-	state := acc.DynamicLoadState()
-	require.True(t, state.Active)
-	require.Greater(t, state.ErrorRate, 0.3)
-	require.True(t, state.Score.Capped)
-	require.Equal(t, accountScoreErrorCap, state.Score.Score)
-	require.Equal(t, 7, state.EffectiveFactor)
+
+	// A brief burst of 3 failures on a clean account must NOT cliff-drop the score.
+	feedLoadHealth(accountLoadHealth, 4, 20, true, 2000, now)
+	feedLoadHealth(accountLoadHealth, 4, 3, false, 0, now)
+	brief := acc.DynamicLoadState()
+	require.True(t, brief.Active)
+	require.False(t, brief.Score.Capped)
+	require.Greater(t, brief.Score.Score, 65.0, "brief errors must not trigger a cliff drop")
+	require.False(t, shouldEscapeStickyForDynamicLoad(acc))
+
+	// Sustained failures smoothly drag score below sticky escape threshold.
+	feedLoadHealth(accountLoadHealth, 4, 60, false, 0, now)
+	degraded := acc.DynamicLoadState()
+	require.True(t, degraded.Active)
+	require.False(t, degraded.Score.Capped)
+	require.Greater(t, degraded.ErrorRate, 0.3)
+	require.LessOrEqual(t, degraded.Score.Score, 30.0)
+	require.Less(t, degraded.EffectiveFactor, 10)
+
+	// Sticky escape is paced: first call escapes, immediate second call is throttled.
 	require.True(t, shouldEscapeStickyForDynamicLoad(acc))
+	require.False(t, shouldEscapeStickyForDynamicLoad(acc), "escape cooldown prevents thundering herd")
+}
+
+func TestDynamicLoadFactorOAuthQuotaDerating(t *testing.T) {
+	resetAccountLoadHealthForTest()
+	t.Cleanup(resetAccountLoadHealthForTest)
+	now := time.Now()
+	lf := 20
+	acc := &Account{
+		ID:          6,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Concurrency: 10,
+		LoadFactor:  &lf,
+		Extra: map[string]any{
+			"codex_usage_updated_at": now.Format(time.RFC3339),
+			"codex_7d_used_percent":  96.0,
+		},
+	}
+	// Even with dynamic_load_factor_enabled=false, OAuth quota >= 80% actively derates (0.40 * 20 = 8).
+	require.Equal(t, 8, acc.SchedulingLoadFactor())
+
+	// At 100% used, still stays positive (never 0).
+	acc.Extra["codex_5h_used_percent"] = 100.0
+	require.Equal(t, 5, acc.SchedulingLoadFactor())
 }
 
 func TestDynamicLoadFactorRecoversWhenQuiet(t *testing.T) {
@@ -91,10 +115,26 @@ func TestDynamicLoadFactorRecoversWhenQuiet(t *testing.T) {
 	t.Cleanup(resetAccountLoadHealthForTest)
 	cfg := dynamicLoadTestAccount(5, map[string]any{AccountExtraDynamicLoadFactorEnabled: true}).DynamicLoadFactorConfig()
 	start := time.Now()
-	feedLoadHealth(accountLoadHealth, 5, 10, true, 60000, start)
-	require.Less(t, accountLoadHealth.state(5, cfg, start).Health, 0.01)
-	later := accountLoadHealth.state(5, cfg, start.Add(time.Hour))
+	feedLoadHealth(accountLoadHealth, 5, 40, false, 0, start)
+	require.Less(t, accountLoadHealth.state(5, cfg, start).Health, 0.1)
+	// With tau=30m, after 10 minutes it is still mostly degraded (no rapid flapping),
+	// and after 3 hours idle it recovers above 0.95.
+	mid := accountLoadHealth.state(5, cfg, start.Add(10*time.Minute))
+	require.Less(t, mid.Health, 0.35)
+	later := accountLoadHealth.state(5, cfg, start.Add(3*time.Hour))
 	require.Greater(t, later.Health, 0.95)
+}
+
+func TestAccountLoadInfoEffectiveLoadRatioPrecision(t *testing.T) {
+	// High load_factor (300) with 1 active request truncates LoadRate to 0%,
+	// but EffectiveLoadRatio preserves 1/300 > 0 so truly idle accounts win.
+	busyHighLF := &AccountLoadInfo{AccountID: 24, CurrentConcurrency: 1, LoadRate: 0, LoadRatio: 1.0 / 300.0}
+	idlePeer := &AccountLoadInfo{AccountID: 35, CurrentConcurrency: 0, LoadRate: 0, LoadRatio: 0}
+	require.True(t, loadRatioLess(idlePeer.EffectiveLoadRatio(), busyHighLF.EffectiveLoadRatio()))
+
+	// Fallback when LoadRatio is unset (legacy mocks).
+	legacy := &AccountLoadInfo{AccountID: 1, LoadRate: 50}
+	require.InDelta(t, 0.5, legacy.EffectiveLoadRatio(), 1e-9)
 }
 
 func TestDynamicLoadFactorConfigParsing(t *testing.T) {

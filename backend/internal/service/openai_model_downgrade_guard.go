@@ -43,9 +43,28 @@ const (
 	maxModelDowngradeRerollMax      = 5
 
 	modelDowngradeRerollTTL = 6 * time.Hour
+
+	PoolSessionRerollReasonModelDowngrade = "model_downgrade"
+	PoolSessionRerollReasonUpstreamError  = "upstream_error"
+	PoolSessionRerollReasonSlowTTFT       = "slow_ttft"
+
+	poolSessionSlowTTFTStreakThreshold = 2
+
+	// Non-breaking diagnostic headers exposed to downstream callers when
+	// sub2api transparently rerolls a pooled session or switches a degraded
+	// sticky binding. Standard OpenAI/Codex clients safely ignore unknown headers.
+	HeaderSessionRerolled     = "X-Sub2API-Session-Rerolled"
+	HeaderSessionRerollReason = "X-Sub2API-Session-Reroll-Reason"
+	HeaderStickySwitched      = "X-Sub2API-Sticky-Switched"
 )
 
-// modelDowngradeRerolls maps accountID|client-session-seed -> reroll generation.
+type poolSessionRerollState struct {
+	generation int
+	reason     string
+	slowStreak int
+}
+
+// modelDowngradeRerolls maps accountID|client-session-seed -> poolSessionRerollState.
 var modelDowngradeRerolls = gocache.New(modelDowngradeRerollTTL, 10*time.Minute)
 
 // modelDowngradeSessionHeaders are the sticky identities a sub2api-compatible
@@ -106,26 +125,40 @@ func modelDowngradeRerollKey(accountID int64, seed string) string {
 	return strconv.FormatInt(accountID, 10) + "|" + seed
 }
 
-func modelDowngradeRerollGeneration(accountID int64, seed string) int {
-	if seed == "" {
-		return 0
+func loadPoolSessionRerollState(accountID int64, seed string) poolSessionRerollState {
+	if seed == "" || accountID <= 0 {
+		return poolSessionRerollState{}
 	}
 	if v, ok := modelDowngradeRerolls.Get(modelDowngradeRerollKey(accountID, seed)); ok {
-		if n, ok := v.(int); ok {
-			return n
+		switch st := v.(type) {
+		case poolSessionRerollState:
+			return st
+		case int:
+			return poolSessionRerollState{generation: st}
 		}
 	}
-	return 0
+	return poolSessionRerollState{}
 }
 
-func bumpModelDowngradeRerollGeneration(accountID int64, seed string) int {
-	if seed == "" {
+func modelDowngradeRerollGeneration(accountID int64, seed string) int {
+	return loadPoolSessionRerollState(accountID, seed).generation
+}
+
+func bumpPoolSessionReroll(accountID int64, seed string, reason string) int {
+	if seed == "" || accountID <= 0 {
 		return 0
 	}
 	key := modelDowngradeRerollKey(accountID, seed)
-	next := modelDowngradeRerollGeneration(accountID, seed) + 1
-	modelDowngradeRerolls.Set(key, next, gocache.DefaultExpiration)
-	return next
+	st := loadPoolSessionRerollState(accountID, seed)
+	st.generation++
+	st.reason = reason
+	st.slowStreak = 0
+	modelDowngradeRerolls.Set(key, st, gocache.DefaultExpiration)
+	return st.generation
+}
+
+func bumpModelDowngradeRerollGeneration(accountID int64, seed string) int {
+	return bumpPoolSessionReroll(accountID, seed, PoolSessionRerollReasonModelDowngrade)
 }
 
 // rerolledSessionID derives a UUID-shaped identity so upstreams that validate
@@ -137,30 +170,119 @@ func rerolledSessionID(value string, generation int) string {
 }
 
 // modelDowngradeSeedContextKey carries the client session seed from the request
-// builder to the stream handler that detects the downgrade.
-const modelDowngradeSeedContextKey = "openai_model_downgrade_seed"
+// builder to the stream handler that detects the downgrade or slow/failed turns.
+const (
+	modelDowngradeSeedContextKey         = "openai_model_downgrade_seed"
+	poolSessionRerollBlockedContextKey   = "openai_pool_session_reroll_blocked"
+)
 
 // modelDowngradeReroll is the per-attempt rewrite resolved from the inbound request.
 type modelDowngradeReroll struct {
 	generation int
+	reason     string
 	seed       string
+}
+
+func poolSessionRerollBlockedByStatefulChain(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	return strings.TrimSpace(openAIRequestPayloadView(body).Get("previous_response_id").String()) != ""
 }
 
 // resolveModelDowngradeReroll computes the client session seed from the
 // outbound-to-be body (before any rewrite), remembers it on the gin context and
 // returns the rewrite for the current reroll generation.
 func resolveModelDowngradeReroll(c *gin.Context, account *Account, body []byte) modelDowngradeReroll {
-	if account == nil || account.GetModelDowngradeGuardMode() == ModelDowngradeGuardOff {
+	if account == nil || !account.IsOpenAI() || account.Type != AccountTypeAPIKey {
+		return modelDowngradeReroll{}
+	}
+	mode := account.GetModelDowngradeGuardMode()
+	poolMode := account.IsPoolMode()
+	if mode == ModelDowngradeGuardOff && !poolMode {
 		return modelDowngradeReroll{}
 	}
 	seed := modelDowngradeSessionSeed(c, body)
+	blocked := poolSessionRerollBlockedByStatefulChain(body)
 	if c != nil {
 		c.Set(modelDowngradeSeedContextKey, seed)
+		c.Set(poolSessionRerollBlockedContextKey, blocked)
 	}
-	if account.GetModelDowngradeGuardMode() != ModelDowngradeGuardReroll {
+	if blocked || (mode != ModelDowngradeGuardReroll && !poolMode) {
 		return modelDowngradeReroll{seed: seed}
 	}
-	return modelDowngradeReroll{generation: modelDowngradeRerollGeneration(account.ID, seed), seed: seed}
+	st := loadPoolSessionRerollState(account.ID, seed)
+	if st.generation > 0 && c != nil && c.Writer != nil && !c.Writer.Written() {
+		c.Writer.Header().Set(HeaderSessionRerolled, "true")
+		if st.reason != "" {
+			c.Writer.Header().Set(HeaderSessionRerollReason, st.reason)
+		}
+	}
+	return modelDowngradeReroll{generation: st.generation, reason: st.reason, seed: seed}
+}
+
+// BumpPoolSessionRerollOnError rotates the derived upstream session identity of
+// a pool-mode OpenAI API-key account before a same-account retry so the upstream
+// pool routes the retry to a different sub-account instead of hammering the same
+// failing sub-account. Returns the new generation (0 if skipped).
+func BumpPoolSessionRerollOnError(c *gin.Context, account *Account) int {
+	if c == nil || account == nil || !account.IsOpenAI() || account.Type != AccountTypeAPIKey || !account.IsPoolMode() {
+		return 0
+	}
+	if c.GetBool(poolSessionRerollBlockedContextKey) {
+		return 0
+	}
+	seed := strings.TrimSpace(c.GetString(modelDowngradeSeedContextKey))
+	if seed == "" {
+		return 0
+	}
+	gen := bumpPoolSessionReroll(account.ID, seed, PoolSessionRerollReasonUpstreamError)
+	logger.L().Info("openai.pool_session_reroll_on_error",
+		zap.Int64("account_id", account.ID),
+		zap.Int("reroll_generation", gen),
+	)
+	return gen
+}
+
+// ObservePoolSessionTTFT tracks consecutive slow turns on a pool-mode OpenAI
+// API-key session and schedules a transparent session reroll for the next turn
+// once the session hits poolSessionSlowTTFTStreakThreshold slow responses in a row.
+func ObservePoolSessionTTFT(c *gin.Context, account *Account, firstTokenMs *int) {
+	if c == nil || account == nil || !account.IsOpenAI() || account.Type != AccountTypeAPIKey || !account.IsPoolMode() {
+		return
+	}
+	if firstTokenMs == nil || *firstTokenMs <= 0 || c.GetBool(poolSessionRerollBlockedContextKey) {
+		return
+	}
+	seed := strings.TrimSpace(c.GetString(modelDowngradeSeedContextKey))
+	if seed == "" {
+		return
+	}
+	cfg := account.DynamicLoadFactorConfig()
+	key := modelDowngradeRerollKey(account.ID, seed)
+	st := loadPoolSessionRerollState(account.ID, seed)
+	if float64(*firstTokenMs) < cfg.TTFTBadMs {
+		if st.slowStreak > 0 {
+			st.slowStreak = 0
+			modelDowngradeRerolls.Set(key, st, gocache.DefaultExpiration)
+		}
+		return
+	}
+	st.slowStreak++
+	if st.slowStreak >= poolSessionSlowTTFTStreakThreshold {
+		st.generation++
+		st.reason = PoolSessionRerollReasonSlowTTFT
+		st.slowStreak = 0
+		modelDowngradeRerolls.Set(key, st, gocache.DefaultExpiration)
+		logger.L().Info("openai.pool_session_reroll_scheduled_slow_ttft",
+			zap.Int64("account_id", account.ID),
+			zap.Int("first_token_ms", *firstTokenMs),
+			zap.Float64("ttft_bad_ms", cfg.TTFTBadMs),
+			zap.Int("reroll_generation", st.generation),
+		)
+		return
+	}
+	modelDowngradeRerolls.Set(key, st, gocache.DefaultExpiration)
 }
 
 func (r modelDowngradeReroll) active() bool { return r.generation > 0 }

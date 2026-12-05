@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"strconv"
 	"sync"
@@ -326,7 +327,32 @@ type AccountLoadInfo struct {
 	AccountID          int64
 	CurrentConcurrency int
 	WaitingCount       int
-	LoadRate           int // 0-100+ (percent)
+	LoadRate           int     // 0-100+ (percent)
+	LoadRatio          float64 // exact (CurrentConcurrency + WaitingCount) / MaxConcurrency
+}
+
+const loadRatioCompareEps = 1e-9
+
+// EffectiveLoadRatio returns the un-truncated load ratio (0..1+) used for
+// scheduling comparisons so high load_factor accounts (>100) do not truncate
+// active requests down to 0% and tie with truly idle accounts.
+// Falls back to LoadRate/100 when LoadRatio was not populated (e.g. unit tests).
+func (i *AccountLoadInfo) EffectiveLoadRatio() float64 {
+	if i == nil {
+		return 0
+	}
+	if i.LoadRatio > 0 {
+		return i.LoadRatio
+	}
+	return float64(i.LoadRate) / 100.0
+}
+
+func loadRatioEqual(a, b float64) bool {
+	return math.Abs(a-b) <= loadRatioCompareEps
+}
+
+func loadRatioLess(a, b float64) bool {
+	return a+loadRatioCompareEps < b
 }
 
 type UserLoadInfo struct {

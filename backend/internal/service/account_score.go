@@ -11,10 +11,10 @@ import (
 
 // Account score: a 0-100 quality score that drives the dynamic load factor.
 //
-//	raw   = 100 * (0.5*short + 0.3*long + 0.2*relative)
+//	raw   = 100 * (0.35*short + 0.50*long + 0.15*relative)
 //	score = (prior*k + raw*n) / (k + n)
 //
-// short    is the live EWMA health (TTFT and failure rate, minutes).
+// short    is the live EWMA health (weighted error rate and TTFT, slow-moving).
 // long     is the 24h success rate and median TTFT from the usage/error logs.
 // relative compares the account's live TTFT and failure rate with the median of
 //
@@ -25,19 +25,24 @@ import (
 //	and quiet accounts stay near the prior.
 //
 // A missing component (too little data) is left out and its weight is spread
-// over the others; with no component at all raw equals the prior. When the live
-// failure rate reaches the configured bad rate, the score is capped.
+// over the others; with no component at all raw equals the prior. Score scales
+// smoothly with no hard cliff cap and never boosts load factor above 1.0x.
 const (
 	accountScorePrior        = 90.0
 	accountScorePriorWeight  = 20.0
 	accountScoreMaxSamples   = 200.0
-	accountScoreWeightShort  = 0.5
-	accountScoreWeightLong   = 0.3
-	accountScoreWeightRel    = 0.2
-	accountScoreErrorCap     = 30.0
-	accountScoreMaxRatio     = 1.1
+	accountScoreWeightShort  = 0.35
+	accountScoreWeightLong   = 0.50
+	accountScoreWeightRel    = 0.15
+	accountHealthWeightError = 0.70
+	accountHealthWeightTTFT  = 0.30
+	accountScoreMaxRatio     = 1.0
 	accountScoreLongWindow   = 24 * time.Hour
 	accountScoreLongMinCalls = 10
+	// OAuth quota derating: smoothly reduce scheduling load factor once either
+	// active 5h or 7d usage reaches 80%, keeping a positive floor (never 0).
+	openAIQuotaDerateStartUsedPercent = 80.0
+	openAIQuotaDerateFloor            = 0.25
 	// Relative TTFT: at or below 1.2x the group median is fine, 3x is worst.
 	accountScoreRelTTFTGood = 1.2
 	accountScoreRelTTFTBad  = 3.0
@@ -114,12 +119,35 @@ func computeAccountScore(cfg DynamicLoadFactorConfig, live accountLoadHealthSnap
 		n = math.Max(n, math.Min(float64(comp.LongCalls), accountScorePriorWeight))
 	}
 	score := (accountScorePrior*accountScorePriorWeight + raw*n) / (accountScorePriorWeight + n)
-	if live.Active && cfg.ErrorRateBad > 0 && live.ErrorRate >= cfg.ErrorRateBad && score > accountScoreErrorCap {
-		score = accountScoreErrorCap
-		out.Capped = true
-	}
 	out.Score = math.Round(clampRange(score, 0, 100)*10) / 10
 	return out
+}
+
+// openAIQuotaDeratingRatio returns a scheduling load-factor multiplier in
+// [openAIQuotaDerateFloor, 1.0] for OpenAI OAuth accounts once 5h or 7d quota
+// usage reaches 80% (remaining <= 20%). Both active windows are evaluated and
+// the tighter (minimum) multiplier wins, while accounts lacking a 5h window
+// still derate on 7d. Never drops to 0.
+func openAIQuotaDeratingRatio(account *Account, now time.Time) float64 {
+	if account == nil || !account.IsOpenAI() || account.Type != AccountTypeOAuth {
+		return 1.0
+	}
+	if len(account.Extra) == 0 || openAIQuotaHeadroomSnapshotStale(account.Extra, now) {
+		return 1.0
+	}
+	window5h, window7d := openAICanonicalQuotaWindows(account.Extra, now)
+	ratio := 1.0
+	for _, w := range []openAICanonicalQuotaWindow{window5h, window7d} {
+		if !w.hasUsed || w.reset || w.usedPercent < openAIQuotaDerateStartUsedPercent {
+			continue
+		}
+		progress := clamp01((w.usedPercent - openAIQuotaDerateStartUsedPercent) / (100.0 - openAIQuotaDerateStartUsedPercent))
+		wr := 1.0 - progress*(1.0-openAIQuotaDerateFloor)
+		if wr < ratio {
+			ratio = wr
+		}
+	}
+	return ratio
 }
 
 // Score returns the account's current score.
@@ -171,12 +199,12 @@ func longTermScore(cfg DynamicLoadFactorConfig, usage *AccountUsageQualityStats,
 	if cfg.ErrorRateBad > 0 {
 		errScore = 1 - clamp01(float64(failed)/float64(calls)/cfg.ErrorRateBad)
 	}
-	ttftScore := 1.0
 	if usage != nil && usage.P50TTFTMs != nil && cfg.TTFTBadMs > cfg.TTFTGoodMs {
-		ttftScore = 1 - clamp01((*usage.P50TTFTMs-cfg.TTFTGoodMs)/(cfg.TTFTBadMs-cfg.TTFTGoodMs))
+		ttftScore := 1 - clamp01((*usage.P50TTFTMs-cfg.TTFTGoodMs)/(cfg.TTFTBadMs-cfg.TTFTGoodMs))
+		v := errScore * (accountHealthWeightError + accountHealthWeightTTFT*ttftScore)
+		return &v, calls
 	}
-	v := math.Min(errScore, ttftScore)
-	return &v, calls
+	return &errScore, calls
 }
 
 type relativePeer struct {
@@ -230,16 +258,22 @@ func relativeScores(accounts []Account, live map[int64]accountLoadHealthSnapshot
 				errs = append(errs, st.ErrorRate)
 			}
 			self := live[id]
+			hasPeerTTFT := false
 			ttftScore := 1.0
 			if self.HasTTFT && len(ttfts) >= accountScoreRelMinPeers {
 				if med := median(ttfts); med > 0 {
 					ratio := self.TTFTMs / med
 					ttftScore = 1 - clamp01((ratio-accountScoreRelTTFTGood)/(accountScoreRelTTFTBad-accountScoreRelTTFTGood))
+					hasPeerTTFT = true
 				}
 			}
 			excess := self.ErrorRate - median(errs)
 			errScore := 1 - clamp01((excess-accountScoreRelErrGood)/(accountScoreRelErrBad-accountScoreRelErrGood))
-			sums[id] += math.Min(ttftScore, errScore)
+			if hasPeerTTFT {
+				sums[id] += errScore * (accountHealthWeightError + accountHealthWeightTTFT*ttftScore)
+			} else {
+				sums[id] += errScore
+			}
 			counts[id]++
 		}
 	}

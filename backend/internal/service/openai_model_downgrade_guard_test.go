@@ -187,3 +187,80 @@ func TestModelDowngradeFailoverModeSwitchesAccount(t *testing.T) {
 	require.True(t, failoverErr.ShouldRetryNextAccount())
 	require.Equal(t, 0, modelDowngradeRerollGeneration(account.ID, "stream-session"))
 }
+
+func TestPoolSessionRerollOnErrorSlowTTFTAndStatefulGuard(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := newModelDowngradePoolAccount(7107)
+	body := []byte(`{"model":"gpt-6.1-sol","prompt_cache_key":"pck-pool","input":"hi"}`)
+	newCtx := func() (*gin.Context, *httptest.ResponseRecorder) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Request.Header.Set("session_id", "pool-sess-1")
+		return c, rec
+	}
+
+	// 1. Upstream error bumps generation and emits non-breaking diagnostic headers on retry.
+	c1, _ := newCtx()
+	resolveModelDowngradeReroll(c1, account, body)
+	require.Equal(t, 1, BumpPoolSessionRerollOnError(c1, account))
+
+	c2, rec2 := newCtx()
+	reroll := resolveModelDowngradeReroll(c2, account, body)
+	require.True(t, reroll.active())
+	require.Equal(t, "true", rec2.Header().Get(HeaderSessionRerolled))
+	require.Equal(t, PoolSessionRerollReasonUpstreamError, rec2.Header().Get(HeaderSessionRerollReason))
+
+	// 2. Two consecutive slow TTFT turns schedule a reroll for the next turn.
+	slow := 20000
+	fast := 2000
+	ObservePoolSessionTTFT(c2, account, &slow)
+	require.Equal(t, 1, modelDowngradeRerollGeneration(account.ID, "pool-sess-1"), "single slow turn should not reroll yet")
+	ObservePoolSessionTTFT(c2, account, &fast)
+	ObservePoolSessionTTFT(c2, account, &slow)
+	require.Equal(t, 1, modelDowngradeRerollGeneration(account.ID, "pool-sess-1"), "fast turn resets slow streak")
+	ObservePoolSessionTTFT(c2, account, &slow)
+	require.Equal(t, 2, modelDowngradeRerollGeneration(account.ID, "pool-sess-1"), "two consecutive slow turns schedule reroll")
+
+	c3, rec3 := newCtx()
+	reroll3 := resolveModelDowngradeReroll(c3, account, body)
+	require.Equal(t, 2, reroll3.generation)
+	require.Equal(t, PoolSessionRerollReasonSlowTTFT, rec3.Header().Get(HeaderSessionRerollReason))
+
+	// 3. Stateful previous_response_id chain is never rerolled.
+	statefulBody := []byte(`{"model":"gpt-6.1-sol","previous_response_id":"resp_abc","input":"next"}`)
+	c4, rec4 := newCtx()
+	reroll4 := resolveModelDowngradeReroll(c4, account, statefulBody)
+	require.False(t, reroll4.active())
+	require.Empty(t, rec4.Header().Get(HeaderSessionRerolled))
+	require.Equal(t, 0, BumpPoolSessionRerollOnError(c4, account))
+}
+
+func TestSanitizeOpenAIAPIKeyUserAgent(t *testing.T) {
+	apiKeyAcc := &Account{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	h := http.Header{"User-Agent": []string{"Python-urllib/3.13"}}
+	sanitizeOpenAIAPIKeyUserAgent(apiKeyAcc, h)
+	require.Equal(t, CodexCanonicalUserAgent(), h.Get("User-Agent"))
+
+	// Normal SDK/browser UA is preserved.
+	h2 := http.Header{"User-Agent": []string{"OpenAI/JS 4.70.0"}}
+	sanitizeOpenAIAPIKeyUserAgent(apiKeyAcc, h2)
+	require.Equal(t, "OpenAI/JS 4.70.0", h2.Get("User-Agent"))
+
+	// Explicit custom account UA is preserved.
+	customAcc := &Account{
+		ID:          12,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"user_agent": "Python-urllib/3.13"},
+	}
+	h3 := http.Header{"User-Agent": []string{"Python-urllib/3.13"}}
+	sanitizeOpenAIAPIKeyUserAgent(customAcc, h3)
+	require.Equal(t, "Python-urllib/3.13", h3.Get("User-Agent"))
+
+	// OAuth account is skipped (handled by enforceCodexIdentityHeadersWithUA).
+	oauthAcc := &Account{ID: 13, Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	h4 := http.Header{"User-Agent": []string{"Python-urllib/3.13"}}
+	sanitizeOpenAIAPIKeyUserAgent(oauthAcc, h4)
+	require.Equal(t, "Python-urllib/3.13", h4.Get("User-Agent"))
+}
