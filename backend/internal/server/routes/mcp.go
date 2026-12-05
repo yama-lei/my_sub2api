@@ -53,6 +53,7 @@ func RegisterMCPRoutes(v1 *gin.RouterGroup, h *handler.Handlers, audit middlewar
 	// from management MCP when granted scope=connect).
 	appConnect := v1.Group("/connect", connectAuth...)
 	appConnect.GET("/userinfo", h.MCPOAuth.UserInfo)
+	appConnect.GET("/groups", h.APIKey.GetAvailableGroups)
 	appConnect.POST("/key", h.APIKey.ProvisionConnectKey(h.MCPOAuth.Service().DefaultGroupIDForConnectApp))
 }
 
