@@ -1158,31 +1158,44 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 func (h *GatewayHandler) Models(c *gin.Context) {
 	apiKey, _ := middleware2.GetAPIKeyFromContext(c)
 
+	var group *service.Group
+	if apiKey != nil && apiKey.Group != nil {
+		group = apiKey.Group
+	}
+	forcedPlatform := ""
+	if v, ok := middleware2.GetForcePlatformFromContext(c); ok && strings.TrimSpace(v) != "" {
+		forcedPlatform = strings.TrimSpace(v)
+	}
+	h.writeModelsForGroup(c, group, forcedPlatform)
+}
+
+func (h *GatewayHandler) writeModelsForGroup(c *gin.Context, group *service.Group, forcedPlatform string) {
 	var groupID *int64
 	var platform string
 
-	if apiKey != nil && apiKey.Group != nil {
-		groupID = &apiKey.Group.ID
-		platform = apiKey.Group.Platform
+	if group != nil {
+		id := group.ID
+		groupID = &id
+		platform = group.Platform
 	}
-	if forcedPlatform, ok := middleware2.GetForcePlatformFromContext(c); ok && strings.TrimSpace(forcedPlatform) != "" {
+	if forcedPlatform != "" {
 		platform = forcedPlatform
 	}
 
-	if platform == service.PlatformOpenAI && apiKey != nil && apiKey.Group != nil &&
-		apiKey.Group.Platform == service.PlatformOpenAI && apiKey.Group.CodexModelsManifestConfig.Enabled {
-		h.pinnedOpenAIModels(c, apiKey.Group)
+	if platform == service.PlatformOpenAI && group != nil &&
+		group.Platform == service.PlatformOpenAI && group.CodexModelsManifestConfig.Enabled {
+		h.pinnedOpenAIModels(c, group)
 		return
 	}
 
 	if platform == service.PlatformComposite {
 		availableModels, platformByModel := h.compositeAvailableModelsWithPlatforms(c.Request.Context(), groupID, "", true)
-		if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
+		if group != nil && group.ModelAllowlistEnabled() {
 			source := availableModels
 			if len(source) == 0 {
 				source = defaultModelIDsForPlatform(service.PlatformComposite)
 			}
-			writeCompositeModelsList(c, apiKey.Group.ModelAllowlist.FilterForListing(source), platformByModel)
+			writeCompositeModelsList(c, group.ModelAllowlist.FilterForListing(source), platformByModel)
 			return
 		}
 		if len(availableModels) > 0 {
@@ -1195,9 +1208,9 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 
 	// Get available models from account configurations for the selected group platform.
 	availableModels := h.gatewayService.GetAvailableModels(c.Request.Context(), groupID, platform)
-	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
+	if group != nil && group.ModelAllowlistEnabled() {
 		source := modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
-		writeAllowlistedModelsList(c, platform, apiKey.Group.ModelAllowlist.FilterForListing(source))
+		writeAllowlistedModelsList(c, platform, group.ModelAllowlist.FilterForListing(source))
 		return
 	}
 

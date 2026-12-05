@@ -109,13 +109,23 @@ func newKeyBillingRouteTestRouter(runMode string) (*gin.Engine, *keyBillingRoute
 func TestGatewayRoutesKeyBillingInfoPathIsRegistered(t *testing.T) {
 	router := newGatewayRoutesTestRouter()
 
+	want := map[string]bool{
+		"/v1/sub2api/billing":           false,
+		"/v1/sub2api/groups":            false,
+		"/v1/sub2api/groups/:id/models": false,
+	}
 	for _, route := range router.Routes() {
-		if route.Method == http.MethodGet && route.Path == "/v1/sub2api/billing" {
-			return
+		if route.Method == http.MethodGet {
+			if _, ok := want[route.Path]; ok {
+				want[route.Path] = true
+			}
 		}
 	}
-
-	t.Fatal("GET /v1/sub2api/billing should be registered")
+	for path, found := range want {
+		if !found {
+			t.Fatalf("GET %s should be registered", path)
+		}
+	}
 }
 
 func TestGatewayRoutesKeyBillingInfoEndToEnd(t *testing.T) {
