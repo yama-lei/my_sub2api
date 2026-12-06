@@ -102,6 +102,12 @@ type AccountQualityRepository interface {
 	ProviderErrorStats(ctx context.Context, accountIDs []int64, since time.Time) (map[int64]*AccountErrorQualityStats, error)
 	LatestProbes(ctx context.Context, accountIDs []int64) (map[int64]*AccountQualityEvent, error)
 	ListProbeEnabledAccountIDs(ctx context.Context) ([]int64, error)
+	// LatestIQEvents returns each account's newest IQ event per effort × suite.
+	LatestIQEvents(ctx context.Context, accountIDs []int64) (map[int64][]*AccountQualityEvent, error)
+	ListIQProbeEnabledAccountIDs(ctx context.Context) ([]int64, error)
+	// LatestInjectEvents returns each account's newest injection probe event.
+	LatestInjectEvents(ctx context.Context, accountIDs []int64) (map[int64]*AccountQualityEvent, error)
+	ListInjectProbeEnabledAccountIDs(ctx context.Context) ([]int64, error)
 	DeleteEventsBefore(ctx context.Context, before time.Time) (int64, error)
 }
 
@@ -120,10 +126,14 @@ type AccountQualityMetrics struct {
 	ProbeFails       int64                `json:"probe_fails"`
 	ProbeFailRate    *float64             `json:"probe_fail_rate"`
 	LatestProbe      *AccountQualityEvent `json:"latest_probe,omitempty"`
-	AvgTTFTMs        *float64             `json:"avg_ttft_ms"`
-	P50TTFTMs        *float64             `json:"p50_ttft_ms"`
-	P90TTFTMs        *float64             `json:"p90_ttft_ms"`
-	AvgDurationMs    *float64             `json:"avg_duration_ms"`
+	// LatestIQ is the newest IQ result per effort × suite (display only).
+	LatestIQ []AccountIQSummary `json:"latest_iq,omitempty"`
+	// LatestInject is the newest context-injection probe (display only).
+	LatestInject  *AccountQualityEvent `json:"latest_inject,omitempty"`
+	AvgTTFTMs     *float64             `json:"avg_ttft_ms"`
+	P50TTFTMs     *float64             `json:"p50_ttft_ms"`
+	P90TTFTMs     *float64             `json:"p90_ttft_ms"`
+	AvgDurationMs *float64             `json:"avg_duration_ms"`
 	// TPS is output tokens per second after the first token, over stream requests.
 	TPS *float64 `json:"tps"`
 	// DynamicLoad is the live dynamic load factor state (in-memory, this instance).
@@ -193,10 +203,16 @@ type AccountQualityService struct {
 	accountRepo    AccountRepository
 	accountTestSvc *AccountTestService
 
-	mu        sync.Mutex
-	lastProbe map[int64]time.Time
-	running   map[int64]bool
-	loaded    bool
+	mu            sync.Mutex
+	lastProbe     map[int64]time.Time
+	running       map[int64]bool
+	loaded        bool
+	lastIQ        map[int64]time.Time
+	runningIQ     map[int64]bool
+	iqLoaded      bool
+	lastInject    map[int64]time.Time
+	runningInject map[int64]bool
+	injectLoaded  bool
 
 	stopCh    chan struct{}
 	startOnce sync.Once
@@ -211,6 +227,10 @@ func NewAccountQualityService(repo AccountQualityRepository, accountRepo Account
 		accountTestSvc: accountTestSvc,
 		lastProbe:      make(map[int64]time.Time),
 		running:        make(map[int64]bool),
+		lastIQ:         make(map[int64]time.Time),
+		runningIQ:      make(map[int64]bool),
+		lastInject:     make(map[int64]time.Time),
+		runningInject:  make(map[int64]bool),
 		stopCh:         make(chan struct{}),
 	}
 }
@@ -268,8 +288,20 @@ func (s *AccountQualityService) GetMetrics(ctx context.Context, accountIDs []int
 	if err != nil {
 		return nil, err
 	}
+	latestIQ, err := s.repo.LatestIQEvents(ctx, accountIDs)
+	if err != nil {
+		return nil, err
+	}
+	latestInject, err := s.repo.LatestInjectEvents(ctx, accountIDs)
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range accountIDs {
 		out[id] = buildAccountQualityMetrics(id, windowHours, usage[id], events[id], latest[id])
+		if evs := latestIQ[id]; len(evs) > 0 {
+			out[id].LatestIQ = summarizeIQEvents(evs)
+		}
+		out[id].LatestInject = latestInject[id]
 	}
 	s.attachDynamicLoadStates(ctx, out)
 	return out, nil
@@ -382,6 +414,8 @@ func (s *AccountQualityService) loop() {
 		case <-ticker.C:
 		}
 		s.runDueProbes()
+		s.runDueIQProbes()
+		s.runDueInjectProbes()
 		if time.Since(lastCleanup) > 6*time.Hour {
 			lastCleanup = time.Now()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -664,9 +698,7 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 	event.Detail, _ = json.Marshal(detail)
 	event.CreatedAt = time.Now()
 
-	saveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := s.repo.InsertEvent(saveCtx, event); err != nil {
+	if err := s.saveEvent(ctx, event); err != nil {
 		return event, fmt.Errorf("save probe result: %w", err)
 	}
 	logger.L().Info("account_quality.probe_done",
@@ -677,6 +709,27 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 		zap.String("expected", detail.ExpectedModel),
 	)
 	return event, nil
+}
+
+type qualityEventSinkKey struct{}
+
+// WithQualityEventSink sends the events of probes run on ctx to sink instead
+// of the database (unsaved accounts on the upstream check page).
+func WithQualityEventSink(ctx context.Context, sink func(*AccountQualityEvent)) context.Context {
+	return context.WithValue(ctx, qualityEventSinkKey{}, sink)
+}
+
+// saveEvent stores a probe event, or hands it to the context's sink.
+func (s *AccountQualityService) saveEvent(ctx context.Context, event *AccountQualityEvent) error {
+	if ctx != nil {
+		if sink, ok := ctx.Value(qualityEventSinkKey{}).(func(*AccountQualityEvent)); ok && sink != nil {
+			sink(event)
+			return nil
+		}
+	}
+	saveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return s.repo.InsertEvent(saveCtx, event)
 }
 
 func finiteOrZero(v float64) float64 {

@@ -200,12 +200,70 @@ func (r *accountQualityRepository) LatestProbes(ctx context.Context, accountIDs 
 	return out, rows.Err()
 }
 
+// LatestIQEvents returns each account's newest IQ event per effort × suite.
+func (r *accountQualityRepository) LatestIQEvents(ctx context.Context, accountIDs []int64) (map[int64][]*service.AccountQualityEvent, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT ON (account_id, detail->>'effort', detail->>'suite') `+accountQualityEventColumns+`
+		FROM account_quality_events
+		WHERE account_id = ANY($1) AND kind = 'iq'
+		ORDER BY account_id, detail->>'effort', detail->>'suite', created_at DESC
+	`, pq.Array(accountIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64][]*service.AccountQualityEvent, len(accountIDs))
+	for rows.Next() {
+		ev, err := scanAccountQualityEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[ev.AccountID] = append(out[ev.AccountID], ev)
+	}
+	return out, rows.Err()
+}
+
+// LatestInjectEvents returns each account's newest injection probe event.
+func (r *accountQualityRepository) LatestInjectEvents(ctx context.Context, accountIDs []int64) (map[int64]*service.AccountQualityEvent, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT DISTINCT ON (account_id) `+accountQualityEventColumns+`
+		FROM account_quality_events
+		WHERE account_id = ANY($1) AND kind = 'inject'
+		ORDER BY account_id, created_at DESC
+	`, pq.Array(accountIDs))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make(map[int64]*service.AccountQualityEvent, len(accountIDs))
+	for rows.Next() {
+		ev, err := scanAccountQualityEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[ev.AccountID] = ev
+	}
+	return out, rows.Err()
+}
+
+func (r *accountQualityRepository) ListInjectProbeEnabledAccountIDs(ctx context.Context) ([]int64, error) {
+	return r.listAccountIDsWithExtraFlag(ctx, "inject_probe_enabled")
+}
+
 func (r *accountQualityRepository) ListProbeEnabledAccountIDs(ctx context.Context) ([]int64, error) {
+	return r.listAccountIDsWithExtraFlag(ctx, "model_probe_enabled")
+}
+
+func (r *accountQualityRepository) ListIQProbeEnabledAccountIDs(ctx context.Context) ([]int64, error) {
+	return r.listAccountIDsWithExtraFlag(ctx, "iq_probe_enabled")
+}
+
+func (r *accountQualityRepository) listAccountIDsWithExtraFlag(ctx context.Context, key string) ([]int64, error) {
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id FROM accounts
-		WHERE deleted_at IS NULL AND extra->>'model_probe_enabled' = 'true'
+		WHERE deleted_at IS NULL AND extra->>$1 = 'true'
 		ORDER BY id
-	`)
+	`, key)
 	if err != nil {
 		return nil, err
 	}

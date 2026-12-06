@@ -17,11 +17,15 @@ import (
 // AccountQualityHandler serves per-account quality metrics (adulteration rate,
 // TTFT, TPS) and ModelTrace probe results.
 type AccountQualityHandler struct {
-	qualitySvc *service.AccountQualityService
+	qualitySvc  *service.AccountQualityService
+	upstreamSvc *service.UpstreamCheckService
 }
 
-func NewAccountQualityHandler(qualitySvc *service.AccountQualityService) *AccountQualityHandler {
-	return &AccountQualityHandler{qualitySvc: qualitySvc}
+func NewAccountQualityHandler(qualitySvc *service.AccountQualityService, adminService service.AdminService) *AccountQualityHandler {
+	return &AccountQualityHandler{
+		qualitySvc:  qualitySvc,
+		upstreamSvc: service.NewUpstreamCheckService(qualitySvc, adminService),
+	}
 }
 
 const maxAccountQualityBatch = 500
@@ -66,7 +70,7 @@ func (h *AccountQualityHandler) ListEvents(c *gin.Context) {
 		return
 	}
 	kind := strings.TrimSpace(c.Query("kind"))
-	if kind != "" && kind != service.AccountQualityEventDowngrade && kind != service.AccountQualityEventProbe {
+	if kind != "" && kind != service.AccountQualityEventDowngrade && kind != service.AccountQualityEventProbe && kind != service.AccountQualityEventIQ && kind != service.AccountQualityEventInject {
 		response.BadRequest(c, "invalid kind")
 		return
 	}
@@ -114,6 +118,87 @@ func (h *AccountQualityHandler) RunProbe(c *gin.Context) {
 	response.Success(c, event)
 }
 
+type runIQProbeRequest struct {
+	Model   string   `json:"model"`
+	Efforts []string `json:"efforts"`
+}
+
+// RunIQProbe POST /admin/accounts/:id/quality/iq
+// Starts an IQ probe in the background (it can run for a long time at high
+// effort) and returns the config it runs with; results arrive as kind=iq events.
+func (h *AccountQualityHandler) RunIQProbe(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.BadRequest(c, "invalid account id")
+		return
+	}
+	var req runIQProbeRequest
+	_ = c.ShouldBindJSON(&req)
+	cfg, err := h.qualitySvc.RunIQProbeNow(c.Request.Context(), accountID, req.Model, req.Efforts)
+	if err != nil {
+		if errors.Is(err, service.ErrIQProbeBusy) {
+			response.Error(c, http.StatusConflict, err.Error())
+			return
+		}
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, gin.H{"started": true, "config": cfg})
+}
+
+// IQProbeStatus GET /admin/accounts/:id/quality/iq/status
+func (h *AccountQualityHandler) IQProbeStatus(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.BadRequest(c, "invalid account id")
+		return
+	}
+	response.Success(c, gin.H{"running": h.qualitySvc.IsIQProbeRunning(accountID)})
+}
+
+type runInjectProbeRequest struct {
+	Model string `json:"model"`
+}
+
+// RunInjectProbe POST /admin/accounts/:id/quality/inject
+// Runs a context-injection probe synchronously (six or seven short requests,
+// one at a time) and returns the stored kind=inject event.
+func (h *AccountQualityHandler) RunInjectProbe(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.BadRequest(c, "invalid account id")
+		return
+	}
+	var req runInjectProbeRequest
+	_ = c.ShouldBindJSON(&req)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 20*time.Minute)
+	defer cancel()
+	event, err := h.qualitySvc.RunInjectProbeNow(ctx, accountID, req.Model)
+	if err != nil {
+		if errors.Is(err, service.ErrInjectProbeBusy) {
+			response.Error(c, http.StatusConflict, err.Error())
+			return
+		}
+		if event == nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		response.InternalError(c, err.Error())
+		return
+	}
+	response.Success(c, event)
+}
+
+// InjectProbeStatus GET /admin/accounts/:id/quality/inject/status
+func (h *AccountQualityHandler) InjectProbeStatus(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.BadRequest(c, "invalid account id")
+		return
+	}
+	response.Success(c, gin.H{"running": h.qualitySvc.IsInjectProbeRunning(accountID)})
+}
+
 // KnownModels GET /admin/accounts/quality/probe-models
 // Models the ModelTrace fingerprint bank can identify.
 func (h *AccountQualityHandler) KnownModels(c *gin.Context) {
@@ -143,4 +228,40 @@ func parseAccountQualityIDs(raw string) ([]int64, error) {
 		return nil, errors.New("too many account ids")
 	}
 	return ids, nil
+}
+
+// StartUpstreamCheck POST /admin/upstream-checks
+// Runs the chosen probes against a base URL and key in the background. The
+// key is never stored unless save is set (then as a new unschedulable account).
+func (h *AccountQualityHandler) StartUpstreamCheck(c *gin.Context) {
+	var req service.UpstreamCheckInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid request")
+		return
+	}
+	job, err := h.upstreamSvc.Start(c.Request.Context(), req)
+	if err != nil {
+		if errors.Is(err, service.ErrUpstreamCheckBusy) {
+			response.Error(c, http.StatusTooManyRequests, err.Error())
+			return
+		}
+		response.BadRequest(c, err.Error())
+		return
+	}
+	response.Success(c, job)
+}
+
+// ListUpstreamChecks GET /admin/upstream-checks
+func (h *AccountQualityHandler) ListUpstreamChecks(c *gin.Context) {
+	response.Success(c, h.upstreamSvc.List())
+}
+
+// GetUpstreamCheck GET /admin/upstream-checks/:id
+func (h *AccountQualityHandler) GetUpstreamCheck(c *gin.Context) {
+	job, ok := h.upstreamSvc.Get(c.Param("id"))
+	if !ok {
+		response.NotFound(c, "upstream check not found")
+		return
+	}
+	response.Success(c, job)
 }

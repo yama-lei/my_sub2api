@@ -388,6 +388,14 @@
               <AccountQualityCell :metrics="qualityByAccountId[String(row.id)] ?? null" />
             </div>
           </template>
+          <template #cell-model_check="{ row }">
+            <AccountModelCheckCell
+              :metrics="qualityByAccountId[String(row.id)] ?? null"
+              :account="row"
+              @refresh="refreshQualityBatch(true)"
+              @settings="handleEdit(row)"
+            />
+          </template>
           <template #cell-today_cost="{ row }">
             <AccountTodayStatsCell
               :stats="todayStatsByAccountId[String(row.id)] ?? null"
@@ -571,6 +579,7 @@ import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
 import AccountQualityCell from '@/components/account/AccountQualityCell.vue'
+import AccountModelCheckCell from '@/components/account/AccountModelCheckCell.vue'
 import AccountScoreCell from '@/components/account/AccountScoreCell.vue'
 import type { AccountQualityMetrics } from '@/api/admin/accounts'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
@@ -981,7 +990,7 @@ let qualityFetchedKey = ''
 let qualityReqSeq = 0
 
 const refreshQualityBatch = async (force = false) => {
-  if (hiddenColumns.has('score')) return
+  if (hiddenColumns.has('score') && hiddenColumns.has('model_check')) return
   const accountIDs = accounts.value.map(account => account.id)
   const key = accountIDs.join(',')
   if (!force && key === qualityFetchedKey && Date.now() - qualityFetchedAt < QUALITY_REFRESH_MIN_INTERVAL_MS) return
@@ -1949,6 +1958,7 @@ const allColumns = computed(() => {
   const c = [
     { key: 'select', label: '', sortable: false },
     { key: 'name', label: t('admin.accounts.columns.account'), sortable: true },
+    { key: 'model_check', label: t('admin.accounts.columns.modelCheck'), sortable: false },
     { key: 'score', label: t('admin.accounts.columns.score'), sortable: true },
     { key: 'today_cost', label: t('admin.accounts.columns.todayStats'), sortable: true },
     { key: 'usage', label: t('admin.accounts.columns.usageWindows'), sortable: false }

@@ -572,6 +572,18 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/upstream-check',
+    name: 'AdminUpstreamCheck',
+    component: () => import('@/views/admin/UpstreamCheckView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Upstream Check',
+      titleKey: 'admin.upstreamCheck.title',
+      descriptionKey: 'admin.upstreamCheck.description'
+    }
+  },
+  {
     path: '/admin/plugins',
     name: 'AdminPlugins',
     component: () => import('@/views/admin/PluginsView.vue'),

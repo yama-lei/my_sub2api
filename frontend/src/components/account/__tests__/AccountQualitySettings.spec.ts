@@ -3,17 +3,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountQualitySettings from '../AccountQualitySettings.vue'
 import type { Account } from '@/types'
 
-const { getModelProbeModels, getQualityMetrics, runModelProbe } = vi.hoisted(() => ({
+const { getModelProbeModels, getQualityMetrics, runModelProbe, listQualityEvents, getIQProbeStatus, getInjectProbeStatus } = vi.hoisted(() => ({
+  getInjectProbeStatus: vi.fn(),
   getModelProbeModels: vi.fn(),
   getQualityMetrics: vi.fn(),
-  runModelProbe: vi.fn()
+  runModelProbe: vi.fn(),
+  listQualityEvents: vi.fn(),
+  getIQProbeStatus: vi.fn()
 }))
 
 vi.mock('@/api/admin', () => ({
-  adminAPI: { accounts: { getModelProbeModels, getQualityMetrics, runModelProbe } }
+  adminAPI: { accounts: { getModelProbeModels, getQualityMetrics, runModelProbe, listQualityEvents, getIQProbeStatus, getInjectProbeStatus } }
 }))
 
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
@@ -49,6 +52,45 @@ describe('AccountQualitySettings', () => {
     getModelProbeModels.mockReset().mockResolvedValue(['gpt-5.5', 'gpt-6-sol'])
     getQualityMetrics.mockReset().mockResolvedValue(null)
     runModelProbe.mockReset()
+    listQualityEvents.mockReset().mockResolvedValue([])
+    getIQProbeStatus.mockReset().mockResolvedValue({ running: false })
+    getInjectProbeStatus.mockReset().mockResolvedValue({ running: false })
+  })
+
+  it('writes injection probe settings and drops defaults', async () => {
+    const wrapper = mountSettings({ inject_probe_enabled: true, inject_probe_interval_hours: 24 })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="inject-probe-settings"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="inject-probe-model"]').setValue('gpt-6.2-sol')
+    await wrapper.find('[data-testid="inject-probe-interval"]').setValue('6')
+    const target: Record<string, unknown> = { inject_probe_interval_hours: 24 }
+    ;(wrapper.vm as unknown as Exposed).applyToExtra(target)
+    expect(target).toMatchObject({ inject_probe_enabled: true, inject_probe_model: 'gpt-6.2-sol', inject_probe_interval_hours: 6 })
+    expect(listQualityEvents).toHaveBeenCalledWith(24, 'inject', 20)
+  })
+
+  it('hides injection settings for OAuth accounts', async () => {
+    const wrapper = mount(AccountQualitySettings, {
+      props: { account: { ...account(), type: 'oauth' } as Account, poolMode: true },
+      global: { stubs: { Select: true, Icon: true } }
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="inject-probe-settings"]').exists()).toBe(false)
+  })
+
+  it('writes IQ probe settings without defaults', async () => {
+    const wrapper = mountSettings()
+    await flushPromises()
+    await wrapper.get('[data-testid="iq-probe-model"]').setValue('gpt-6.2-sol')
+    await wrapper.get('[data-testid="iq-probe-interval"]').setValue('9999')
+    await wrapper.get('[data-testid="iq-probe-concurrency"]').setValue('2')
+
+    const exposed = wrapper.vm as unknown as Exposed
+    expect(exposed.isDirty()).toBe(true)
+    const target: Record<string, unknown> = {}
+    exposed.applyToExtra(target)
+    // Default efforts/suites and the API-key default concurrency stay out.
+    expect(target).toEqual({ iq_probe_model: 'gpt-6.2-sol', iq_probe_interval_hours: 720 })
   })
 
   it('leaves an untouched account clean', async () => {

@@ -1135,10 +1135,69 @@ export async function refreshOpenCodeGoUsage(id: number): Promise<OpenCodeGoUsag
   return data
 }
 
+export type AccountQualityEventKind = 'downgrade' | 'probe' | 'iq' | 'inject'
+
+/** Newest IQ result of one reasoning effort × suite (display only). */
+export interface AccountIQSummary {
+  effort: string
+  suite: 'single' | 'multi_turn' | string
+  model: string
+  score?: number | null
+  verdict: 'scored' | 'error' | string
+  correct_turns: number
+  graded_turns: number
+  answered_questions: number
+  total_questions: number
+  errors: number
+  event_id: number
+  created_at: string
+}
+
+export interface IQProbeConfig {
+  enabled: boolean
+  interval_hours: number
+  model: string
+  efforts: string[]
+  suites: string[]
+  concurrency: number
+}
+
+/** One request of a context-injection probe. */
+export interface InjectSample {
+  kind: 'plain' | 'calib' | 'codex' | 'codex_ins' | 'identity' | string
+  expected_tokens: number
+  input_tokens: number
+  cached_tokens: number
+  extra_tokens: number
+  observed_model?: string
+  latency_ms: number
+  error?: string
+}
+
+/** Detail of a kind=inject event (see account_quality_inject.go). */
+export interface InjectProbeDetail {
+  threshold: number
+  samples?: InjectSample[]
+  plain_extras?: number[]
+  plain_injected?: number
+  calibration_ok?: boolean
+  calibration_note?: string
+  codex_extra?: number | null
+  codex_ins_extra?: number | null
+  codex_default?: 'none' | 'builtin' | 'other' | string
+  codex_default_tokens?: number
+  codex_builtin_tokens?: number
+  identity_reply?: string
+  identity_shape?: string
+  signatures?: string[]
+  duration_ms?: number
+  error?: string
+}
+
 export interface AccountQualityEvent {
   id: number
   account_id: number
-  kind: 'downgrade' | 'probe'
+  kind: AccountQualityEventKind
   requested_model: string
   observed_model: string
   verdict: string
@@ -1158,6 +1217,8 @@ export interface AccountQualityMetrics {
   probe_fails: number
   probe_fail_rate?: number | null
   latest_probe?: AccountQualityEvent | null
+  latest_iq?: AccountIQSummary[] | null
+  latest_inject?: AccountQualityEvent | null
   avg_ttft_ms?: number | null
   p50_ttft_ms?: number | null
   p90_ttft_ms?: number | null
@@ -1198,7 +1259,7 @@ export async function getQualityMetrics(id: number, hours = 24): Promise<Account
 
 export async function listQualityEvents(
   id: number,
-  kind?: 'downgrade' | 'probe',
+  kind?: AccountQualityEventKind,
   limit = 20
 ): Promise<AccountQualityEvent[]> {
   const { data } = await apiClient.get<AccountQualityEvent[]>(`/admin/accounts/${id}/quality/events`, {
@@ -1218,6 +1279,39 @@ export async function runModelProbe(id: number, model?: string, expectedModel?: 
     { model: model || '', expected_model: expectedModel || '' },
     { timeout: 900000 } // 15min: a probe runs several long upstream generations
   )
+  return data
+}
+
+/** Starts an IQ probe in the background; results arrive as kind=iq events. */
+export async function runIQProbe(
+  id: number,
+  model?: string,
+  efforts?: string[]
+): Promise<{ started: boolean; config: IQProbeConfig }> {
+  const { data } = await apiClient.post<{ started: boolean; config: IQProbeConfig }>(
+    `/admin/accounts/${id}/quality/iq`,
+    { model: model || '', efforts: efforts || [] }
+  )
+  return data
+}
+
+export async function getIQProbeStatus(id: number): Promise<{ running: boolean }> {
+  const { data } = await apiClient.get<{ running: boolean }>(`/admin/accounts/${id}/quality/iq/status`)
+  return data
+}
+
+/** Runs a context-injection probe (several short requests; waits for the result). */
+export async function runInjectProbe(id: number, model?: string): Promise<AccountQualityEvent> {
+  const { data } = await apiClient.post<AccountQualityEvent>(
+    `/admin/accounts/${id}/quality/inject`,
+    { model: model || '' },
+    { timeout: 20 * 60 * 1000 }
+  )
+  return data
+}
+
+export async function getInjectProbeStatus(id: number): Promise<{ running: boolean }> {
+  const { data } = await apiClient.get<{ running: boolean }>(`/admin/accounts/${id}/quality/inject/status`)
   return data
 }
 
@@ -1294,7 +1388,11 @@ export const accountsAPI = {
   getQualityMetrics,
   listQualityEvents,
   getModelProbeModels,
-  runModelProbe
+  runModelProbe,
+  runIQProbe,
+  getIQProbeStatus,
+  runInjectProbe,
+  getInjectProbeStatus
 }
 
 export default accountsAPI

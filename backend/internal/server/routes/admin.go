@@ -372,6 +372,13 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 }
 
 func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
+	// Upstream check: run ModelTrace / injection / IQ probes on a URL + key.
+	upstreamChecks := admin.Group("/upstream-checks")
+	{
+		upstreamChecks.GET("", h.Admin.AccountQuality.ListUpstreamChecks)
+		upstreamChecks.POST("", h.Admin.AccountQuality.StartUpstreamCheck)
+		upstreamChecks.GET("/:id", h.Admin.AccountQuality.GetUpstreamCheck)
+	}
 	accounts := admin.Group("/accounts")
 	{
 		accounts.GET("", h.Admin.Account.List)
@@ -388,6 +395,10 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/:id/quality", h.Admin.AccountQuality.GetMetrics)
 		accounts.GET("/:id/quality/events", h.Admin.AccountQuality.ListEvents)
 		accounts.POST("/:id/quality/probe", h.Admin.AccountQuality.RunProbe)
+		accounts.POST("/:id/quality/iq", h.Admin.AccountQuality.RunIQProbe)
+		accounts.GET("/:id/quality/iq/status", h.Admin.AccountQuality.IQProbeStatus)
+		accounts.POST("/:id/quality/inject", h.Admin.AccountQuality.RunInjectProbe)
+		accounts.GET("/:id/quality/inject/status", h.Admin.AccountQuality.InjectProbeStatus)
 		accounts.GET("/:id", h.Admin.Account.GetByID)
 		accounts.GET("/:id/claude/reset-credits", h.Admin.Account.ClaudeResetCredits)
 		// Same protection as the Codex reset-quota route (admin auth, audit, compliance guard).

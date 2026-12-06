@@ -277,7 +277,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	scheduledTestHandler := admin.NewScheduledTestHandler(scheduledTestService)
 	accountQualityRepository := repository.NewAccountQualityRepository(db)
 	accountQualityService := service.ProvideAccountQualityService(accountQualityRepository, accountRepository, accountTestService, openAIGatewayService)
-	accountQualityHandler := admin.NewAccountQualityHandler(accountQualityService)
+	accountQualityHandler := admin.NewAccountQualityHandler(accountQualityService, adminService)
 	channelHandler := admin.NewChannelHandler(channelService, billingService, pricingService)
 	channelMonitorHandler := admin.NewChannelMonitorHandler(channelMonitorService)
 	channelMonitorRequestTemplateRepository := repository.NewChannelMonitorRequestTemplateRepository(client, db)

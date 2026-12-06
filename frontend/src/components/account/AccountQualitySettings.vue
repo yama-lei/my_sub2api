@@ -42,103 +42,6 @@
       </p>
     </div>
 
-    <!-- Dynamic load factor: OpenAI-compatible scheduling only -->
-    <div v-if="dynamicLoadSupported" class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700" data-testid="dynamic-load-settings">
-      <div class="flex items-center justify-between gap-4">
-        <div>
-          <label class="input-label mb-0">{{ t('admin.accounts.quality.dynamicLoad.enabled') }}</label>
-          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('admin.accounts.quality.dynamicLoad.hint') }}
-          </p>
-        </div>
-        <Toggle
-          v-model="dlEnabled"
-          data-testid="dynamic-load-enabled"
-          :aria-label="t('admin.accounts.quality.dynamicLoad.enabled')"
-        />
-      </div>
-
-      <div v-if="dlEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div v-for="field in dlFields" :key="field.key">
-          <label class="input-label">{{ t(`admin.accounts.quality.dynamicLoad.${field.label}`) }}</label>
-          <input
-            v-model.number="dlValues[field.key]"
-            type="number"
-            :min="field.min"
-            :max="field.max"
-            :step="field.step"
-            class="input"
-            :placeholder="String(field.def)"
-            :data-testid="`dynamic-load-${field.label}`"
-          />
-          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            {{ t(`admin.accounts.quality.dynamicLoad.${field.label}Hint`) }}
-          </p>
-        </div>
-      </div>
-
-      <div
-        v-if="dynamicLoad"
-        class="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded border border-gray-100 p-3 text-xs dark:border-dark-700 sm:grid-cols-4"
-        data-testid="dynamic-load-live"
-      >
-        <p class="col-span-2 text-gray-500 dark:text-gray-400 sm:col-span-4">
-          {{ t('admin.accounts.quality.dynamicLoad.live') }}
-        </p>
-        <div v-if="dynamicLoad.score" class="col-span-2 sm:col-span-4" data-testid="dynamic-load-score">
-          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.score') }}</div>
-          <AccountScoreCell :score="dynamicLoad.score" />
-        </div>
-        <div>
-          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.health') }}</div>
-          <div class="font-medium text-gray-900 dark:text-white">{{ formatRate(dynamicLoad.health) }}</div>
-        </div>
-        <div>
-          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.effective') }}</div>
-          <div class="font-medium text-gray-900 dark:text-white">
-            {{ dynamicLoad.effective_load_factor }} / {{ dynamicLoad.base_load_factor }}
-          </div>
-        </div>
-        <div>
-          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.ewmaTTFT') }}</div>
-          <div class="font-medium text-gray-900 dark:text-white">{{ formatMs(dynamicLoad.ttft_ms) }}</div>
-        </div>
-        <div>
-          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.errorRate') }}</div>
-          <div class="font-medium text-gray-900 dark:text-white">{{ formatRate(dynamicLoad.error_rate) }}</div>
-        </div>
-        <p v-if="!dynamicLoad.active" class="col-span-2 text-amber-700 dark:text-amber-300 sm:col-span-4">
-          {{ t('admin.accounts.quality.dynamicLoad.warmingUp', { samples: dynamicLoad.samples }) }}
-        </p>
-      </div>
-    </div>
-
-    <!-- Model downgrade guard: OpenAI API key upstreams only -->
-    <div v-if="guardSupported" class="space-y-3">
-      <div>
-        <label class="input-label">{{ t('admin.accounts.quality.guardMode') }}</label>
-        <Select v-model="guardMode" data-testid="model-downgrade-guard-mode" :options="guardModeOptions" />
-        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          {{ t('admin.accounts.quality.guardModeHint') }}
-        </p>
-      </div>
-      <div v-if="effectiveGuardMode === 'reroll'">
-        <label class="input-label">{{ t('admin.accounts.quality.rerollMax') }}</label>
-        <input
-          v-model.number="rerollMax"
-          type="number"
-          min="1"
-          :max="MAX_REROLL"
-          step="1"
-          class="input"
-          data-testid="model-downgrade-reroll-max"
-        />
-        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-          {{ t('admin.accounts.quality.rerollMaxHint', { default: DEFAULT_REROLL, max: MAX_REROLL }) }}
-        </p>
-      </div>
-    </div>
-
     <!-- ModelTrace fingerprint probe -->
     <div class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700">
       <div class="flex items-center justify-between gap-4">
@@ -265,6 +168,110 @@
         <p v-if="probeErrorText" class="mt-2 break-words text-amber-700 dark:text-amber-300">{{ probeErrorText }}</p>
       </div>
     </div>
+
+    <!-- IQ probe: OpenAI Responses accounts only -->
+    <AccountIQProbeSettings v-if="iqSupported" ref="iqSettingsRef" :account="account" />
+
+    <!-- Context injection probe: OpenAI API-key accounts only -->
+    <AccountInjectProbeSettings v-if="injectSupported" ref="injectSettingsRef" :account="account" />
+
+    <!-- Dynamic load factor: OpenAI-compatible scheduling only -->
+    <div v-if="dynamicLoadSupported" class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700" data-testid="dynamic-load-settings">
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <label class="input-label mb-0">{{ t('admin.accounts.quality.dynamicLoad.enabled') }}</label>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.quality.dynamicLoad.hint') }}
+          </p>
+        </div>
+        <Toggle
+          v-model="dlEnabled"
+          data-testid="dynamic-load-enabled"
+          :aria-label="t('admin.accounts.quality.dynamicLoad.enabled')"
+        />
+      </div>
+
+      <div v-if="dlEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div v-for="field in dlFields" :key="field.key">
+          <label class="input-label">{{ t(`admin.accounts.quality.dynamicLoad.${field.label}`) }}</label>
+          <input
+            v-model.number="dlValues[field.key]"
+            type="number"
+            :min="field.min"
+            :max="field.max"
+            :step="field.step"
+            class="input"
+            :placeholder="String(field.def)"
+            :data-testid="`dynamic-load-${field.label}`"
+          />
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t(`admin.accounts.quality.dynamicLoad.${field.label}Hint`) }}
+          </p>
+        </div>
+      </div>
+
+      <div
+        v-if="dynamicLoad"
+        class="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded border border-gray-100 p-3 text-xs dark:border-dark-700 sm:grid-cols-4"
+        data-testid="dynamic-load-live"
+      >
+        <p class="col-span-2 text-gray-500 dark:text-gray-400 sm:col-span-4">
+          {{ t('admin.accounts.quality.dynamicLoad.live') }}
+        </p>
+        <div v-if="dynamicLoad.score" class="col-span-2 sm:col-span-4" data-testid="dynamic-load-score">
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.score') }}</div>
+          <AccountScoreCell :score="dynamicLoad.score" />
+        </div>
+        <div>
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.health') }}</div>
+          <div class="font-medium text-gray-900 dark:text-white">{{ formatRate(dynamicLoad.health) }}</div>
+        </div>
+        <div>
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.effective') }}</div>
+          <div class="font-medium text-gray-900 dark:text-white">
+            {{ dynamicLoad.effective_load_factor }} / {{ dynamicLoad.base_load_factor }}
+          </div>
+        </div>
+        <div>
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.ewmaTTFT') }}</div>
+          <div class="font-medium text-gray-900 dark:text-white">{{ formatMs(dynamicLoad.ttft_ms) }}</div>
+        </div>
+        <div>
+          <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.dynamicLoad.errorRate') }}</div>
+          <div class="font-medium text-gray-900 dark:text-white">{{ formatRate(dynamicLoad.error_rate) }}</div>
+        </div>
+        <p v-if="!dynamicLoad.active" class="col-span-2 text-amber-700 dark:text-amber-300 sm:col-span-4">
+          {{ t('admin.accounts.quality.dynamicLoad.warmingUp', { samples: dynamicLoad.samples }) }}
+        </p>
+      </div>
+    </div>
+
+    <!-- Model downgrade guard: OpenAI API key upstreams only -->
+    <div v-if="guardSupported" class="space-y-3">
+      <div>
+        <label class="input-label">{{ t('admin.accounts.quality.guardMode') }}</label>
+        <Select v-model="guardMode" data-testid="model-downgrade-guard-mode" :options="guardModeOptions" />
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+          {{ t('admin.accounts.quality.guardModeHint') }}
+        </p>
+      </div>
+      <div v-if="effectiveGuardMode === 'reroll'">
+        <label class="input-label">{{ t('admin.accounts.quality.rerollMax') }}</label>
+        <input
+          v-model.number="rerollMax"
+          type="number"
+          min="1"
+          :max="MAX_REROLL"
+          step="1"
+          class="input"
+          data-testid="model-downgrade-reroll-max"
+        />
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+          {{ t('admin.accounts.quality.rerollMaxHint', { default: DEFAULT_REROLL, max: MAX_REROLL }) }}
+        </p>
+      </div>
+    </div>
+
   </section>
 </template>
 
@@ -272,6 +279,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AccountScoreCell from '@/components/account/AccountScoreCell.vue'
+import AccountIQProbeSettings from '@/components/account/AccountIQProbeSettings.vue'
+import AccountInjectProbeSettings from '@/components/account/AccountInjectProbeSettings.vue'
 import { adminAPI } from '@/api/admin'
 import type { AccountDynamicLoadState, AccountQualityEvent, AccountQualityMetrics } from '@/api/admin/accounts'
 import { useAppStore } from '@/stores/app'
@@ -394,6 +403,10 @@ const applyDynamicLoadToExtra = (target: Record<string, unknown>) => {
 }
 
 const latestProbe = ref<AccountQualityEvent | null>(null)
+const iqSettingsRef = ref<InstanceType<typeof AccountIQProbeSettings> | null>(null)
+const iqSupported = computed(() => props.account.platform === 'openai')
+const injectSettingsRef = ref<InstanceType<typeof AccountInjectProbeSettings> | null>(null)
+const injectSupported = computed(() => props.account.platform === 'openai' && props.account.type === 'apikey')
 const probing = ref(false)
 
 const guardSupported = computed(() => props.account.platform === 'openai' && props.account.type === 'apikey')
@@ -497,6 +510,8 @@ const applyToExtra = (target: Record<string, unknown>) => {
   const samples = clamp(probeSamples.value, 1, MAX_SAMPLES, DEFAULT_SAMPLES)
   setOrDelete('model_probe_samples', samples, samples !== DEFAULT_SAMPLES)
   applyDynamicLoadToExtra(target)
+  iqSettingsRef.value?.applyToExtra(target)
+  injectSettingsRef.value?.applyToExtra(target)
 }
 
 const MANAGED_KEYS = [
@@ -515,7 +530,12 @@ const MANAGED_KEYS = [
 const isDirty = () => {
   const after: Record<string, unknown> = { ...extra }
   applyToExtra(after)
-  return MANAGED_KEYS.some(key => JSON.stringify(extra[key]) !== JSON.stringify(after[key]))
+  const keys = [
+    ...MANAGED_KEYS,
+    ...(iqSettingsRef.value?.MANAGED_KEYS ?? []),
+    ...(injectSettingsRef.value?.MANAGED_KEYS ?? [])
+  ]
+  return keys.some(key => JSON.stringify(extra[key]) !== JSON.stringify(after[key]))
 }
 
 defineExpose({ applyToExtra, isDirty })
