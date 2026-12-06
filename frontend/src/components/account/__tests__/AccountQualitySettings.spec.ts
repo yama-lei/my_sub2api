@@ -106,6 +106,16 @@ describe('AccountQualitySettings', () => {
     expect(target).toEqual({ iq_probe_model: 'gpt-6.2-sol', iq_probe_interval_hours: 720 })
   })
 
+  it('checks single and reasoning suites by default and leaves multi-turn off', async () => {
+    const wrapper = mountSettings()
+    await flushPromises()
+    const checked = (suite: string) =>
+      (wrapper.get(`[data-testid="iq-probe-settings"] input[type="checkbox"][value="${suite}"]`).element as HTMLInputElement).checked
+    expect(checked('single')).toBe(true)
+    expect(checked('reasoning')).toBe(true)
+    expect(checked('multi_turn')).toBe(false)
+  })
+
   it('leaves an untouched account clean', async () => {
     const wrapper = mountSettings({ pool_mode_note: 'x' })
     await flushPromises()

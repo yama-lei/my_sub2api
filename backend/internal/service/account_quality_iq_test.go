@@ -1,8 +1,10 @@
 package service
 
 import (
+	"context"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -13,7 +15,7 @@ func TestGetIQProbeConfigDefaults(t *testing.T) {
 	require.False(t, cfg.Enabled)
 	require.Equal(t, 24, cfg.IntervalHours)
 	require.Equal(t, []string{"low", "high", "max"}, cfg.Efforts)
-	require.Equal(t, []string{"single", "multi_turn"}, cfg.Suites)
+	require.Equal(t, []string{"single", "reasoning"}, cfg.Suites)
 	require.Equal(t, 2, cfg.Concurrency)
 }
 
@@ -63,4 +65,52 @@ func TestRecordAccountTestUsage(t *testing.T) {
 	v, ok := c.Get(accountTestUsageKey)
 	require.True(t, ok)
 	require.Equal(t, &AccountProbeUsage{InputTokens: 4500, CachedTokens: 4200, OutputTokens: 900, ReasoningTokens: 700}, v)
+}
+
+func TestRetryIQTurnRetriesEmptyReplies(t *testing.T) {
+	old := iqTurnRetryDelays
+	iqTurnRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	defer func() { iqTurnRetryDelays = old }()
+
+	calls := 0
+	run := retryIQTurn(context.Background(), func() AccountProbeRun {
+		calls++
+		if calls < 3 {
+			return AccountProbeRun{ErrorMessage: "upstream 429"}
+		}
+		return AccountProbeRun{Text: "ok"}
+	})
+	require.Equal(t, 3, calls)
+	require.Equal(t, "ok", run.Text)
+
+	calls = 0
+	run = retryIQTurn(context.Background(), func() AccountProbeRun {
+		calls++
+		return AccountProbeRun{ErrorMessage: "down"}
+	})
+	require.Equal(t, 3, calls, "one try plus two retries, then give up")
+	require.Equal(t, "down", run.ErrorMessage)
+
+	calls = 0
+	retryIQTurn(context.Background(), func() AccountProbeRun {
+		calls++
+		return AccountProbeRun{Text: "fine"}
+	})
+	require.Equal(t, 1, calls, "a reply is never retried")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls = 0
+	retryIQTurn(ctx, func() AccountProbeRun {
+		calls++
+		return AccountProbeRun{}
+	})
+	require.Equal(t, 1, calls, "a cancelled run stops retrying")
+}
+
+func TestIQEnoughAnswered(t *testing.T) {
+	require.True(t, iqEnoughAnswered(10, 10))
+	require.True(t, iqEnoughAnswered(5, 10))
+	require.False(t, iqEnoughAnswered(4, 10))
+	require.False(t, iqEnoughAnswered(0, 0))
 }

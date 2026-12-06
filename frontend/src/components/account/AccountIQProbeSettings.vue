@@ -115,6 +115,9 @@
             </tr>
             <tr v-if="expanded === ev.id" class="border-t border-gray-100 dark:border-dark-700">
               <td colspan="6" class="px-2 py-2">
+                <div v-if="detailOf(ev).error" class="mb-1 text-amber-600 dark:text-amber-400" data-testid="iq-event-error">
+                  {{ detailOf(ev).error }}
+                </div>
                 <div v-if="detailOf(ev).observed_models?.length" class="mb-1 text-gray-500 dark:text-gray-400">
                   {{ t('admin.accounts.quality.iq.observed') }}: {{ detailOf(ev).observed_models?.join(', ') }}
                 </div>
@@ -161,7 +164,7 @@ const MAX_CONCURRENCY = 4
 const ALL_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 const DEFAULT_EFFORTS = ['low', 'high', 'max']
 const ALL_SUITES = ['single', 'multi_turn', 'reasoning']
-const DEFAULT_SUITES = ['single', 'multi_turn']
+const DEFAULT_SUITES = ['single', 'reasoning']
 const POLL_MS = 15000
 
 interface IQTurn {

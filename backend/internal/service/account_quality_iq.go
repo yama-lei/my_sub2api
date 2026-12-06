@@ -51,7 +51,7 @@ const (
 var (
 	iqProbeAllowedEfforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 	defaultIQProbeEfforts = []string{"low", "high", "max"}
-	defaultIQProbeSuites  = []string{iqbench.SuiteSingle, iqbench.SuiteMultiTurn}
+	defaultIQProbeSuites  = []string{iqbench.SuiteSingle, iqbench.SuiteReasoning}
 
 	// ErrIQProbeBusy is returned when an IQ probe for the account is already running.
 	ErrIQProbeBusy = errors.New("an IQ probe for this account is already running")
@@ -338,8 +338,10 @@ func (s *AccountQualityService) runIQSet(ctx context.Context, accountID int64, c
 		if d.Answered {
 			detail.Answered++
 		}
-		detail.CorrectTurns += d.Correct
-		detail.GradedTurns += d.Graded
+		if d.Answered {
+			detail.CorrectTurns += d.Correct
+			detail.GradedTurns += d.Graded
+		}
 		for _, t := range d.Turns {
 			if t.Error != "" {
 				detail.Errors++
@@ -372,11 +374,15 @@ func (s *AccountQualityService) runIQSet(ctx context.Context, accountID int64, c
 	if len(detail.ObservedModels) > 0 {
 		event.ObservedModel = truncateQualityModel(detail.ObservedModels[0])
 	}
-	if score, ok := iqbench.Score(results); ok {
+	if !iqEnoughAnswered(detail.Answered, detail.Total) {
+		if detail.Answered == 0 {
+			detail.Error = "no question received a reply"
+		} else {
+			detail.Error = fmt.Sprintf("only %d of %d questions received a reply; score withheld", detail.Answered, detail.Total)
+		}
+	} else if score, ok := iqbench.Score(results); ok {
 		event.Score = &score
 		event.Verdict = IQProbeVerdictScored
-	} else {
-		detail.Error = "no question received a reply"
 	}
 	event.Detail, _ = json.Marshal(detail)
 	event.CreatedAt = time.Now()
@@ -390,6 +396,34 @@ func (s *AccountQualityService) runIQSet(ctx context.Context, accountID int64, c
 		zap.Int("errors", detail.Errors),
 	)
 	return event
+}
+
+// iqTurnRetryDelays is the wait before each retry of a failed turn. Rate
+// limits and gateway hiccups usually clear within seconds.
+var iqTurnRetryDelays = []time.Duration{3 * time.Second, 10 * time.Second}
+
+// retryIQTurn runs call, retrying while the reply is empty (request error,
+// timeout, upstream 429/5xx). It stops when the context ends.
+func retryIQTurn(ctx context.Context, call func() AccountProbeRun) AccountProbeRun {
+	run := call()
+	for _, delay := range iqTurnRetryDelays {
+		if strings.TrimSpace(run.Text) != "" || ctx.Err() != nil {
+			return run
+		}
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return run
+		}
+		run = call()
+	}
+	return run
+}
+
+// iqEnoughAnswered reports whether enough questions got a reply for the score
+// to mean something. A score from a handful of survivors would mislead.
+func iqEnoughAnswered(answered, total int) bool {
+	return total > 0 && answered*2 >= total
 }
 
 // runIQQuestion plays a question's turns in order, feeding each reply back as
@@ -407,14 +441,16 @@ func (s *AccountQualityService) runIQQuestion(ctx context.Context, accountID int
 		}
 	}
 	for ti, turn := range q.Turns {
-		reqCtx, cancel := context.WithTimeout(ctx, iqProbeRequestTimeout)
-		run := s.accountTestSvc.RunProbeRequest(reqCtx, accountID, model, AccountProbeRequest{
-			Prompt:       turn.Prompt,
-			History:      history,
-			Effort:       effort,
-			Instructions: iqProbeInstructions,
+		run := retryIQTurn(ctx, func() AccountProbeRun {
+			reqCtx, cancel := context.WithTimeout(ctx, iqProbeRequestTimeout)
+			defer cancel()
+			return s.accountTestSvc.RunProbeRequest(reqCtx, accountID, model, AccountProbeRequest{
+				Prompt:       turn.Prompt,
+				History:      history,
+				Effort:       effort,
+				Instructions: iqProbeInstructions,
+			})
 		})
-		cancel()
 		td := iqTurnDetail{
 			Graded:    turn.Graded(),
 			LatencyMs: run.LatencyMs,
@@ -434,6 +470,10 @@ func (s *AccountQualityService) runIQQuestion(ctx context.Context, accountID int
 			for range q.Turns[ti+1:] {
 				d.Turns = append(d.Turns, iqTurnDetail{Error: "skipped after earlier failure"})
 			}
+			// A request that kept failing says nothing about the model's
+			// ability: drop the question from the score instead of letting its
+			// missing turns count as wrong answers.
+			d.Answered = false
 			return d, models
 		}
 		if turn.Graded() {

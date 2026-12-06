@@ -665,9 +665,13 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 				return
 			}
 			defer func() { <-sem }()
-			sampleCtx, cancel := context.WithTimeout(ctx, modelProbeSampleTimeout)
-			defer cancel()
-			runs[i] = s.accountTestSvc.RunProbeBackground(sampleCtx, accountID, cfg.Model, ch.Prompt)
+			// Retry empty replies (429, 5xx, timeouts) so a flaky moment does
+			// not shrink the sample set.
+			runs[i] = retryIQTurn(ctx, func() AccountProbeRun {
+				sampleCtx, cancel := context.WithTimeout(ctx, modelProbeSampleTimeout)
+				defer cancel()
+				return s.accountTestSvc.RunProbeBackground(sampleCtx, accountID, cfg.Model, ch.Prompt)
+			})
 		}()
 	}
 	wg.Wait()
