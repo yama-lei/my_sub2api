@@ -62,3 +62,16 @@ func TestModelProbeVerdict(t *testing.T) {
 	require.Equal(t, ModelProbeVerdictInconclusive, modelProbeVerdict(rejected, "gpt-6-sol"),
 		"a refused attribution must not flag the account")
 }
+
+func TestModelProbeVerdictTreatsSol61AndAstraAsMatching(t *testing.T) {
+	asAstra := &modeltrace.Analysis{Accepted: true, AcceptedModel: "gpt-6-astra"}
+	asSol := &modeltrace.Analysis{Accepted: true, AcceptedModel: "gpt-6.1-sol"}
+
+	require.Equal(t, ModelProbeVerdictPass, modelProbeVerdict(asAstra, "gpt-6.1-sol"))
+	require.Equal(t, ModelProbeVerdictPass, modelProbeVerdict(asSol, "gpt-6-astra"))
+
+	// Only that pair is lenient; other neighbours still fail.
+	require.Equal(t, ModelProbeVerdictFail, modelProbeVerdict(asAstra, "gpt-6-sol"))
+	require.Equal(t, ModelProbeVerdictFail, modelProbeVerdict(asSol, "gpt-6.2-astra"))
+	require.Equal(t, ModelProbeVerdictFail, modelProbeVerdict(asSol, "gpt-6.1-terra"))
+}

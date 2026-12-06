@@ -599,6 +599,30 @@ type modelProbeDetail struct {
 	OperatingPoint        string  `json:"operating_point,omitempty"`
 }
 
+// modelProbeNearEquivalents lists models whose fingerprints sit too close for
+// ModelTrace to separate reliably. Attributing one to the other is not
+// evidence of substitution, so it counts as a match in either direction.
+var modelProbeNearEquivalents = [][]string{
+	{"gpt-6.1-sol", "gpt-6-astra"},
+}
+
+func modelProbeNearEquivalent(a, b string) bool {
+	if a == "" || b == "" || a == b {
+		return false
+	}
+	for _, group := range modelProbeNearEquivalents {
+		var hasA, hasB bool
+		for _, id := range group {
+			hasA = hasA || id == a
+			hasB = hasB || id == b
+		}
+		if hasA && hasB {
+			return true
+		}
+	}
+	return false
+}
+
 // modelProbeVerdict maps a v6 analysis onto a probe verdict. Only an accepted
 // attribution is conclusive: accepted as the expected model passes, accepted as
 // another model fails, and a refused attribution (outside the library or not
@@ -609,7 +633,7 @@ func modelProbeVerdict(analysis *modeltrace.Analysis, expected string) string {
 		return ModelProbeVerdictUnknown
 	case !analysis.Accepted:
 		return ModelProbeVerdictInconclusive
-	case analysis.AcceptedModel == expected:
+	case analysis.AcceptedModel == expected, modelProbeNearEquivalent(analysis.AcceptedModel, expected):
 		return ModelProbeVerdictPass
 	default:
 		return ModelProbeVerdictFail
