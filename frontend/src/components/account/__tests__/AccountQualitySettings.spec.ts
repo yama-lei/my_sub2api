@@ -116,6 +116,27 @@ describe('AccountQualitySettings', () => {
     expect(checked('multi_turn')).toBe(false)
   })
 
+  it('saves a multi-model ModelTrace scope and the all-detectable flag', async () => {
+    getProbeModelChoices.mockResolvedValue({ models: ['gpt-6.2-sol', 'gpt-6-astra'], auto: 'gpt-6.2-sol', detectable: ['gpt-6.2-sol', 'gpt-6-astra'] })
+    const wrapper = mountSettings()
+    await flushPromises()
+    const options = wrapper.findAll('[data-testid="model-probe-models-option"]')
+    expect(options).toHaveLength(2)
+    await options[1].setValue(true)
+
+    const exposed = wrapper.vm as unknown as Exposed
+    const target: Record<string, unknown> = {}
+    exposed.applyToExtra(target)
+    expect(target.model_probe_models).toEqual(['gpt-6-astra'])
+    expect(target.model_probe_all).toBeUndefined()
+
+    await wrapper.get('[data-testid="model-probe-all"]').setValue(true)
+    const all: Record<string, unknown> = {}
+    exposed.applyToExtra(all)
+    expect(all.model_probe_all).toBe(true)
+    expect(all.model_probe_models).toBeUndefined()
+  })
+
   it('leaves an untouched account clean', async () => {
     const wrapper = mountSettings({ pool_mode_note: 'x' })
     await flushPromises()

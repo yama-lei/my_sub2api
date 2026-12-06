@@ -74,6 +74,24 @@
           <ProbeModelSelect v-model="probeModel" :account-id="account.id" data-testid="model-probe-model" />
           <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.probeModelHint') }}</p>
         </div>
+        <div class="sm:col-span-2" data-testid="model-probe-scope">
+          <label class="inline-flex items-center gap-2 text-sm">
+            <input v-model="probeAll" type="checkbox" data-testid="model-probe-all" />
+            <span>{{ t('admin.accounts.quality.probeAll') }}</span>
+          </label>
+          <div v-if="!probeAll && scopeOptions.length" class="mt-2">
+            <label class="input-label">{{ t('admin.accounts.quality.probeModels') }}</label>
+            <div class="flex flex-wrap gap-x-4 gap-y-1">
+              <label v-for="m in scopeOptions" :key="m" class="inline-flex items-center gap-1 text-xs">
+                <input v-model="probeModels" type="checkbox" :value="m" data-testid="model-probe-models-option" />
+                <span class="font-mono">{{ m }}</span>
+              </label>
+            </div>
+          </div>
+          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.quality.probeScopeHint', { n: scopeCount, samples: probeSamples }) }}
+          </p>
+        </div>
         <div>
           <label class="input-label">{{ t('admin.accounts.quality.probeExpectedModel') }}</label>
           <Select
@@ -345,6 +363,16 @@ const rerollMax = ref<number>(readNumber('model_downgrade_reroll_max', DEFAULT_R
 const probeEnabled = ref(extra.model_probe_enabled === true)
 const probeModel = ref(String(extra.model_probe_model || ''))
 const probeExpectedModel = ref(String(extra.model_probe_expected_model || ''))
+const probeAll = ref(extra.model_probe_all === true)
+const probeModels = ref<string[]>(Array.isArray(extra.model_probe_models) ? (extra.model_probe_models as unknown[]).map(String) : [])
+const detectableModels = ref<string[]>([])
+const latestModels = ref<string[]>([])
+// Detectable models plus any saved ones the live list no longer shows.
+const scopeOptions = computed(() => [...new Set([...detectableModels.value, ...probeModels.value])])
+const scopeCount = computed(() => {
+  if (probeAll.value) return latestModels.value.length || 1
+  return probeModels.value.length || 1
+})
 const probeIntervalMinutes = ref<number>(readNumber('model_probe_interval_minutes', DEFAULT_INTERVAL))
 const probeSamples = ref<number>(readNumber('model_probe_samples', DEFAULT_SAMPLES))
 
@@ -513,6 +541,9 @@ const applyToExtra = (target: Record<string, unknown>) => {
   }
   setOrDelete('model_probe_model', probeModel.value, !!probeModel.value)
   setOrDelete('model_probe_expected_model', probeExpectedModel.value, !!probeExpectedModel.value)
+  setOrDelete('model_probe_all', true, probeAll.value)
+  const chosen = scopeOptions.value.filter(m => probeModels.value.includes(m))
+  setOrDelete('model_probe_models', chosen, !probeAll.value && chosen.length > 0)
   const interval = clamp(probeIntervalMinutes.value, MIN_INTERVAL, MAX_INTERVAL, DEFAULT_INTERVAL)
   setOrDelete('model_probe_interval_minutes', interval, interval !== DEFAULT_INTERVAL)
   const samples = clamp(probeSamples.value, 1, MAX_SAMPLES, DEFAULT_SAMPLES)
@@ -528,6 +559,8 @@ const MANAGED_KEYS = [
   'model_probe_enabled',
   'model_probe_model',
   'model_probe_expected_model',
+  'model_probe_all',
+  'model_probe_models',
   'model_probe_interval_minutes',
   'model_probe_samples',
   DL_ENABLED_KEY,
@@ -564,7 +597,10 @@ const load = async () => {
 const runProbe = async () => {
   probing.value = true
   try {
-    latestProbe.value = await adminAPI.accounts.runModelProbe(props.account.id, probeModel.value, probeExpectedModel.value)
+    // A multi-model scope runs the saved scope; the single select only
+    // applies when no scope is chosen.
+    const scoped = probeAll.value || probeModels.value.length > 0
+    latestProbe.value = await adminAPI.accounts.runModelProbe(props.account.id, scoped ? '' : probeModel.value, probeExpectedModel.value)
   } catch (error) {
     appStore.showError(extractApiErrorMessage(error, t('admin.accounts.quality.probeFailed')))
   } finally {
@@ -572,5 +608,18 @@ const runProbe = async () => {
   }
 }
 
-onMounted(load)
+const loadDetectable = async () => {
+  try {
+    const choices = await adminAPI.accounts.getProbeModelChoices(props.account.id)
+    detectableModels.value = choices?.detectable ?? []
+    latestModels.value = choices?.latest ?? []
+  } catch {
+    // The scope stays editable with the saved models only.
+  }
+}
+
+onMounted(() => {
+  void load()
+  void loadDetectable()
+})
 </script>

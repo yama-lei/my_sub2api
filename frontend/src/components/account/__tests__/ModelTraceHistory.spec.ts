@@ -73,4 +73,14 @@ describe('ModelTraceHistory', () => {
     await flushPromises()
     expect(listQualityEvents).toHaveBeenCalledTimes(2)
   })
+
+  it('shows the token cost of an expanded probe', async () => {
+    listQualityEvents.mockResolvedValue([
+      ev(1, 'pass', { usage: { input_tokens: 4500, cached_tokens: 0, output_tokens: 900, reasoning_tokens: 300 } })
+    ])
+    const wrapper = mount(ModelTraceHistory, { props: { accountId: 3 } })
+    await flushPromises()
+    await wrapper.get('tbody tr').trigger('click')
+    expect(wrapper.get('[data-testid="trace-cost"]').text()).toContain('"input":"4.5k"')
+  })
 })

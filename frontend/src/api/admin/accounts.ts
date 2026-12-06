@@ -1271,6 +1271,10 @@ export async function listQualityEvents(
 export interface ProbeModelChoices {
   models: string[]
   auto: string
+  /** Models the ModelTrace fingerprint bank can identify. */
+  detectable?: string[]
+  /** The newest detectable model of each series (what "all" probes). */
+  latest?: string[]
 }
 
 /** Models the account can be probed with (best first) and what "auto" picks. */

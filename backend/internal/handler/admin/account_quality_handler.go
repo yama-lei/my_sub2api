@@ -225,7 +225,7 @@ func (h *AccountQualityHandler) ProbeModelChoices(c *gin.Context) {
 	if models == nil {
 		models = []string{}
 	}
-	response.Success(c, gin.H{"models": models, "auto": auto})
+	response.Success(c, gin.H{"models": models, "auto": auto, "detectable": service.DetectableProbeModels(models), "latest": service.LatestPerSeries(service.DetectableProbeModels(models))})
 }
 
 func parseAccountQualityIDs(raw string) ([]int64, error) {

@@ -118,6 +118,15 @@
                 <div v-if="detailOf(ev).error" class="mb-1 text-amber-600 dark:text-amber-400" data-testid="iq-event-error">
                   {{ detailOf(ev).error }}
                 </div>
+                <div v-if="detailOf(ev).usage" class="mb-1 text-gray-500 dark:text-gray-400" data-testid="iq-cost">
+                  {{ t('admin.accounts.quality.cost') }}:
+                  {{ t('admin.accounts.quality.costValue', {
+                    input: formatTokens(detailOf(ev).usage?.input_tokens),
+                    cached: formatTokens(detailOf(ev).usage?.cached_tokens),
+                    output: formatTokens(detailOf(ev).usage?.output_tokens),
+                    reasoning: formatTokens(detailOf(ev).usage?.reasoning_tokens)
+                  }) }}
+                </div>
                 <div v-if="detailOf(ev).observed_models?.length" class="mb-1 text-gray-500 dark:text-gray-400">
                   {{ t('admin.accounts.quality.iq.observed') }}: {{ detailOf(ev).observed_models?.join(', ') }}
                 </div>
@@ -186,7 +195,7 @@ interface IQDetail {
   correct_turns?: number
   graded_turns?: number
   errors?: number
-  usage?: { reasoning_tokens?: number }
+  usage?: { input_tokens?: number; cached_tokens?: number; output_tokens?: number; reasoning_tokens?: number }
   max_input_tokens?: number
   duration_ms?: number
   observed_models?: string[]

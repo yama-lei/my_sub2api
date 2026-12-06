@@ -51,6 +51,7 @@ func scanAccountQualityEvent(scanner interface{ Scan(...any) error }) (*service.
 	if len(detail) > 0 {
 		ev.Detail = detail
 	}
+	ev.NormalizeProbeVerdict()
 	return ev, nil
 }
 
@@ -158,7 +159,10 @@ func (r *accountQualityRepository) EventStats(ctx context.Context, accountIDs []
 		SELECT account_id,
 			COUNT(*) FILTER (WHERE kind = 'downgrade'),
 			COUNT(*) FILTER (WHERE kind = 'probe' AND verdict IN ('pass', 'fail')),
-			COUNT(*) FILTER (WHERE kind = 'probe' AND verdict = 'fail')
+			COUNT(*) FILTER (WHERE kind = 'probe' AND verdict = 'fail'
+				-- gpt-6.1-sol and gpt-6-astra read as each other; not a failure
+				AND NOT (detail::jsonb->>'expected_model' = 'gpt-6.1-sol' AND detail::jsonb->>'accepted_model' = 'gpt-6-astra')
+				AND NOT (detail::jsonb->>'expected_model' = 'gpt-6-astra' AND detail::jsonb->>'accepted_model' = 'gpt-6.1-sol'))
 		FROM account_quality_events
 		WHERE account_id = ANY($1) AND created_at >= $2
 		GROUP BY account_id

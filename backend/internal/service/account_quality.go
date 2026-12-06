@@ -43,6 +43,8 @@ const (
 	modelProbeModelExtraKey    = "model_probe_model"
 	modelProbeExpectedExtraKey = "model_probe_expected_model"
 	modelProbeSamplesExtraKey  = "model_probe_samples"
+	modelProbeModelsExtraKey   = "model_probe_models"
+	modelProbeAllExtraKey      = "model_probe_all"
 
 	defaultModelProbeIntervalMinutes = 360
 	minModelProbeIntervalMinutes     = 30
@@ -147,6 +149,11 @@ type ModelProbeConfig struct {
 	Model           string `json:"model"`
 	ExpectedModel   string `json:"expected_model"`
 	Samples         int    `json:"samples"`
+	// Models lists several models to probe in turn; it takes precedence over
+	// Model. AllDetectable probes the newest detectable model of each series
+	// the account has (and takes precedence over Models).
+	Models        []string `json:"models,omitempty"`
+	AllDetectable bool     `json:"all_detectable,omitempty"`
 }
 
 // GetModelProbeConfig reads the probe settings from Extra with defaults applied.
@@ -174,7 +181,139 @@ func (a *Account) GetModelProbeConfig() ModelProbeConfig {
 	if v, ok := a.Extra[modelProbeExpectedExtraKey].(string); ok {
 		cfg.ExpectedModel = strings.TrimSpace(v)
 	}
+	cfg.Models = normalizeProbeModelList(a.Extra[modelProbeModelsExtraKey])
+	if v, ok := a.Extra[modelProbeAllExtraKey].(bool); ok {
+		cfg.AllDetectable = v
+	}
 	return cfg
+}
+
+// maxModelProbeModels bounds how many models one scheduled cycle probes.
+const maxModelProbeModels = 12
+
+// normalizeProbeModelList reads a []any / []string of model IDs, trimmed and
+// de-duplicated.
+func normalizeProbeModelList(raw any) []string {
+	var items []string
+	switch v := raw.(type) {
+	case []string:
+		items = v
+	case []any:
+		for _, it := range v {
+			if str, ok := it.(string); ok {
+				items = append(items, str)
+			}
+		}
+	}
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		it = strings.TrimSpace(it)
+		if it == "" {
+			continue
+		}
+		key := strings.ToLower(it)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, it)
+		if len(out) >= maxModelProbeModels {
+			break
+		}
+	}
+	return out
+}
+
+// DetectableProbeModels keeps the IDs the fingerprint bank can identify.
+func DetectableProbeModels(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range RankProbeModels(ids) {
+		if resolveModelProbeExpected(ModelProbeConfig{Model: id}) != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// probeModelSeries is the model ID without its version number, so that
+// gpt-5.6-sol and gpt-6.2-sol both belong to the "gpt-sol" series.
+func probeModelSeries(id string) string {
+	stripped := probeModelVersionRE.ReplaceAllString(strings.ToLower(strings.TrimSpace(id)), "")
+	parts := strings.FieldsFunc(stripped, func(r rune) bool { return r == '-' || r == '_' || r == ' ' })
+	return strings.Join(parts, "-")
+}
+
+// LatestPerSeries keeps, for each model series, only the highest version
+// (5.6 sol and 6.2 sol: just 6.2 sol). The input order is preserved.
+func LatestPerSeries(ids []string) []string {
+	best := make(map[string]string, len(ids))
+	for _, id := range ids {
+		series := probeModelSeries(id)
+		cur, ok := best[series]
+		if !ok || compareProbeVersions(probeModelVersion(id), probeModelVersion(cur)) > 0 {
+			best[series] = id
+		}
+	}
+	out := make([]string, 0, len(best))
+	for _, id := range ids {
+		if best[probeModelSeries(id)] == id {
+			out = append(out, id)
+			delete(best, probeModelSeries(id))
+		}
+	}
+	return out
+}
+
+// probeModels lists the models one probe cycle covers: the newest detectable
+// model of each series the account has, the configured list, the single configured model, or the
+// auto-picked one, in that order of precedence.
+func (s *AccountQualityService) probeModels(ctx context.Context, account *Account, cfg ModelProbeConfig) []string {
+	if cfg.AllDetectable {
+		lookupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if models := LatestPerSeries(DetectableProbeModels(s.accountProbeModelCandidates(lookupCtx, account))); len(models) > 0 {
+			if len(models) > maxModelProbeModels {
+				models = models[:maxModelProbeModels]
+			}
+			return models
+		}
+	}
+	if len(cfg.Models) > 0 {
+		return cfg.Models
+	}
+	if cfg.Model != "" {
+		return []string{cfg.Model}
+	}
+	if m := s.AutoProbeModel(ctx, account); m != "" {
+		return []string{m}
+	}
+	return nil
+}
+
+// RunProbeModels probes each model in turn with cfg and returns the events it
+// stored. An expectation override only applies to a single-model run.
+func (s *AccountQualityService) RunProbeModels(ctx context.Context, accountID int64, cfg ModelProbeConfig, models []string) ([]*AccountQualityEvent, error) {
+	events := make([]*AccountQualityEvent, 0, len(models))
+	var firstErr error
+	for _, model := range models {
+		if ctx.Err() != nil {
+			break
+		}
+		one := cfg
+		one.Model = model
+		if len(models) > 1 {
+			one.ExpectedModel = ""
+		}
+		ev, err := s.RunProbe(ctx, accountID, one)
+		if ev != nil {
+			events = append(events, ev)
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return events, firstErr
 }
 
 // resolveModelProbeExpected maps the configured expectation (or, by default, the
@@ -459,10 +598,8 @@ func (s *AccountQualityService) runDueProbes() {
 		if !cfg.Enabled {
 			continue
 		}
-		if cfg.Model == "" {
-			cfg.Model = s.AutoProbeModel(s.probeLookupContext(), account)
-		}
-		if cfg.Model == "" {
+		if cfg.Model == "" && len(cfg.Models) == 0 && !cfg.AllDetectable &&
+			s.AutoProbeModel(s.probeLookupContext(), account) == "" {
 			continue
 		}
 		if !s.claimProbe(account.ID, now, time.Duration(cfg.IntervalMinutes)*time.Minute) {
@@ -479,7 +616,12 @@ func (s *AccountQualityService) runDueProbes() {
 			defer s.wg.Done()
 			defer func() { <-sem }()
 			defer s.releaseProbe(acc.ID)
-			if _, err := s.RunProbe(context.Background(), acc.ID, cfg); err != nil {
+			ctx := s.probeLookupContext()
+			models := s.probeModels(ctx, acc, cfg)
+			if len(models) == 0 {
+				return
+			}
+			if _, err := s.RunProbeModels(ctx, acc.ID, cfg, models); err != nil {
 				logger.L().Warn("account_quality.probe_failed", zap.Int64("account_id", acc.ID), zap.Error(err))
 			}
 		}(account, cfg)
@@ -535,29 +677,36 @@ var ErrModelProbeBusy = errors.New("a model probe for this account is already ru
 
 // RunProbeNow runs a probe immediately with the account's saved config
 // (Model may be overridden), regardless of whether scheduling is enabled.
+//
+// An explicit model probes just that one; otherwise every model of the saved
+// config is probed. The last event is returned.
 func (s *AccountQualityService) RunProbeNow(ctx context.Context, accountID int64, model, expectedModel string) (*AccountQualityEvent, error) {
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}
 	cfg := account.GetModelProbeConfig()
-	if m := strings.TrimSpace(model); m != "" {
-		cfg.Model = m
-	}
 	if m := strings.TrimSpace(expectedModel); m != "" {
 		cfg.ExpectedModel = m
 	}
-	if cfg.Model == "" {
-		cfg.Model = s.AutoProbeModel(ctx, account)
+	var models []string
+	if m := strings.TrimSpace(model); m != "" {
+		models = []string{m}
+	} else {
+		models = s.probeModels(ctx, account, cfg)
 	}
-	if cfg.Model == "" {
+	if len(models) == 0 {
 		return nil, errors.New("probe model is not configured and the account has no model to pick")
 	}
 	if !s.claimProbe(accountID, time.Now(), 0) {
 		return nil, ErrModelProbeBusy
 	}
 	defer s.releaseProbe(accountID)
-	return s.RunProbe(ctx, accountID, cfg)
+	events, err := s.RunProbeModels(ctx, accountID, cfg, models)
+	if len(events) == 0 {
+		return nil, err
+	}
+	return events[len(events)-1], err
 }
 
 type modelProbeSampleDetail struct {
@@ -567,6 +716,8 @@ type modelProbeSampleDetail struct {
 	ObservedModel string `json:"observed_model,omitempty"`
 	LatencyMs     int64  `json:"latency_ms"`
 	Error         string `json:"error,omitempty"`
+	// Usage is what the upstream billed for this sample (when reported).
+	Usage *AccountProbeUsage `json:"usage,omitempty"`
 }
 
 type modelProbeCandidate struct {
@@ -584,6 +735,8 @@ type modelProbeDetail struct {
 	Top                 []modelProbeCandidate    `json:"top,omitempty"`
 	Samples             []modelProbeSampleDetail `json:"samples"`
 	Error               string                   `json:"error,omitempty"`
+	// Usage totals the samples' token usage: the cost of this probe.
+	Usage *AccountProbeUsage `json:"usage,omitempty"`
 
 	// ModelTrace v6 selective decision. The prediction is only trusted when
 	// Accepted; otherwise RejectReason says why attribution was refused.
@@ -621,6 +774,25 @@ func modelProbeNearEquivalent(a, b string) bool {
 		}
 	}
 	return false
+}
+
+// NormalizeProbeVerdict re-applies the near-equivalent-model rule to a stored
+// ModelTrace event, so records written before the rule existed read as pass.
+func (e *AccountQualityEvent) NormalizeProbeVerdict() {
+	if e == nil || e.Kind != AccountQualityEventProbe || e.Verdict != ModelProbeVerdictFail || len(e.Detail) == 0 {
+		return
+	}
+	var d struct {
+		ExpectedModel string `json:"expected_model"`
+		AcceptedModel string `json:"accepted_model"`
+		Accepted      bool   `json:"accepted"`
+	}
+	if json.Unmarshal(e.Detail, &d) != nil || !d.Accepted {
+		return
+	}
+	if modelProbeNearEquivalent(d.AcceptedModel, d.ExpectedModel) {
+		e.Verdict = ModelProbeVerdictPass
+	}
 }
 
 // modelProbeVerdict maps a v6 analysis onto a probe verdict. Only an accepted
@@ -686,6 +858,16 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 			ObservedModel: run.ObservedModel,
 			LatencyMs:     run.LatencyMs,
 			Error:         truncateProbeError(run.ErrorMessage),
+			Usage:         run.Usage,
+		}
+		if run.Usage != nil {
+			if detail.Usage == nil {
+				detail.Usage = &AccountProbeUsage{}
+			}
+			detail.Usage.InputTokens += run.Usage.InputTokens
+			detail.Usage.CachedTokens += run.Usage.CachedTokens
+			detail.Usage.OutputTokens += run.Usage.OutputTokens
+			detail.Usage.ReasoningTokens += run.Usage.ReasoningTokens
 		}
 		sd.Accepted = sd.Parsed >= modeltrace.MinimumNumbersFor(ch.ExpectedCount)
 		if observed == "" {

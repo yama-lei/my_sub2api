@@ -75,3 +75,42 @@ func TestModelProbeVerdictTreatsSol61AndAstraAsMatching(t *testing.T) {
 	require.Equal(t, ModelProbeVerdictFail, modelProbeVerdict(asSol, "gpt-6.2-astra"))
 	require.Equal(t, ModelProbeVerdictFail, modelProbeVerdict(asSol, "gpt-6.1-terra"))
 }
+
+func TestNormalizeProbeVerdictRewritesStoredNeighbourFail(t *testing.T) {
+	ev := &AccountQualityEvent{Kind: AccountQualityEventProbe, Verdict: ModelProbeVerdictFail,
+		Detail: []byte(`{"expected_model":"gpt-6.1-sol","accepted_model":"gpt-6-astra","accepted":true}`)}
+	ev.NormalizeProbeVerdict()
+	require.Equal(t, ModelProbeVerdictPass, ev.Verdict)
+
+	other := &AccountQualityEvent{Kind: AccountQualityEventProbe, Verdict: ModelProbeVerdictFail,
+		Detail: []byte(`{"expected_model":"gpt-6.1-sol","accepted_model":"gpt-5.5","accepted":true}`)}
+	other.NormalizeProbeVerdict()
+	require.Equal(t, ModelProbeVerdictFail, other.Verdict)
+}
+
+func TestModelProbeConfigModelScope(t *testing.T) {
+	acc := &Account{Extra: map[string]any{
+		"model_probe_models": []any{"gpt-6.1-sol", " GPT-6.1-SOL ", "", "gpt-6-astra"},
+		"model_probe_all":    true,
+	}}
+	cfg := acc.GetModelProbeConfig()
+	require.Equal(t, []string{"gpt-6.1-sol", "gpt-6-astra"}, cfg.Models, "trimmed and de-duplicated case-insensitively")
+	require.True(t, cfg.AllDetectable)
+
+	require.Empty(t, (&Account{}).GetModelProbeConfig().Models)
+}
+
+func TestDetectableProbeModelsKeepsBankModels(t *testing.T) {
+	got := DetectableProbeModels([]string{"gpt-6.1-sol", "text-embedding-3-small", "gpt-4o-mini", "gpt-6-astra"})
+	require.Contains(t, got, "gpt-6.1-sol")
+	require.Contains(t, got, "gpt-6-astra")
+	require.NotContains(t, got, "text-embedding-3-small")
+	require.NotContains(t, got, "gpt-4o-mini")
+}
+
+func TestLatestPerSeriesKeepsNewestVersion(t *testing.T) {
+	got := LatestPerSeries([]string{"gpt-5.6-sol", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.2-astra", "gpt-5.5", "gpt-5.4"})
+	require.Equal(t, []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-5.5"}, got)
+	require.Equal(t, []string{"gpt-6.1-sol"}, LatestPerSeries([]string{"gpt-6.1-sol"}))
+	require.Empty(t, LatestPerSeries(nil))
+}

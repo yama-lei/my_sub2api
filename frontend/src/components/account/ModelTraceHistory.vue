@@ -63,6 +63,9 @@
                 <div v-if="decisionOf(ev)" class="text-gray-500 dark:text-gray-400">
                   {{ t('admin.accounts.quality.decision') }}: {{ decisionOf(ev) }}
                 </div>
+                <div v-if="costOf(ev)" class="text-gray-500 dark:text-gray-400" data-testid="trace-cost">
+                  {{ t('admin.accounts.quality.cost') }}: {{ costOf(ev) }}
+                </div>
                 <p v-if="errorOf(ev)" class="break-words text-amber-700 dark:text-amber-300">{{ errorOf(ev) }}</p>
               </td>
             </tr>
@@ -92,6 +95,7 @@ interface Detail {
   used_outputs?: number
   top?: Array<{ model: string; probability: number }>
   samples?: Array<{ error?: string }>
+  usage?: { input_tokens: number; cached_tokens: number; output_tokens: number; reasoning_tokens: number }
   error?: string
   accepted?: boolean
   accepted_model?: string
@@ -122,6 +126,17 @@ const toggle = (id: number) => {
 const formatRate = (value?: number | null) =>
   typeof value === 'number' && Number.isFinite(value) ? `${(value * 100).toFixed(value < 0.1 ? 2 : 1)}%` : '-'
 const barWidth = (value: number) => `${Math.max(0, Math.min(1, value || 0)) * 100}%`
+const compact = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+const costOf = (ev: AccountQualityEvent) => {
+  const u = detailOf(ev).usage
+  if (!u) return ''
+  return t('admin.accounts.quality.costValue', {
+    input: compact(u.input_tokens),
+    cached: compact(u.cached_tokens),
+    output: compact(u.output_tokens),
+    reasoning: compact(u.reasoning_tokens)
+  })
+}
 const formatDate = (value?: string) => {
   if (!value) return '-'
   const date = new Date(value)
