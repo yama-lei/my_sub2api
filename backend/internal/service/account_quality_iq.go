@@ -203,6 +203,9 @@ func (s *AccountQualityService) RunIQProbeNow(ctx context.Context, accountID int
 	if e := normalizeIQList(efforts, iqProbeAllowedEfforts); len(e) > 0 {
 		cfg.Efforts = e
 	}
+	if cfg.Model == "" && account != nil && account.Platform == PlatformOpenAI {
+		cfg.Model = s.AutoProbeModel(ctx, account)
+	}
 	if err := checkIQProbeAccount(account, cfg); err != nil {
 		return cfg, err
 	}
@@ -241,7 +244,7 @@ func checkIQProbeAccount(account *Account, cfg IQProbeConfig) error {
 		return errors.New("IQ probes need an account that uses /v1/responses")
 	}
 	if cfg.Model == "" {
-		return errors.New("IQ probe model is not configured")
+		return errors.New("IQ probe model is not configured and the account has no model to pick")
 	}
 	return nil
 }
@@ -495,6 +498,9 @@ func (s *AccountQualityService) runDueIQProbes() {
 			continue
 		}
 		cfg := account.GetIQProbeConfig()
+		if cfg.Enabled && cfg.Model == "" && account.Platform == PlatformOpenAI {
+			cfg.Model = s.AutoProbeModel(s.probeLookupContext(), account)
+		}
 		if !cfg.Enabled || checkIQProbeAccount(account, cfg) != nil {
 			continue
 		}

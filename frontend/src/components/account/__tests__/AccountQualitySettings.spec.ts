@@ -1,10 +1,12 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AccountQualitySettings from '../AccountQualitySettings.vue'
+import ProbeModelSelect from '../ProbeModelSelect.vue'
 import type { Account } from '@/types'
 
-const { getModelProbeModels, getQualityMetrics, runModelProbe, listQualityEvents, getIQProbeStatus, getInjectProbeStatus } = vi.hoisted(() => ({
+const { getProbeModelChoices, getModelProbeModels, getQualityMetrics, runModelProbe, listQualityEvents, getIQProbeStatus, getInjectProbeStatus } = vi.hoisted(() => ({
   getInjectProbeStatus: vi.fn(),
+  getProbeModelChoices: vi.fn(),
   getModelProbeModels: vi.fn(),
   getQualityMetrics: vi.fn(),
   runModelProbe: vi.fn(),
@@ -13,8 +15,16 @@ const { getModelProbeModels, getQualityMetrics, runModelProbe, listQualityEvents
 }))
 
 vi.mock('@/api/admin', () => ({
-  adminAPI: { accounts: { getModelProbeModels, getQualityMetrics, runModelProbe, listQualityEvents, getIQProbeStatus, getInjectProbeStatus } }
+  adminAPI: { accounts: { getProbeModelChoices, getModelProbeModels, getQualityMetrics, runModelProbe, listQualityEvents, getIQProbeStatus, getInjectProbeStatus } }
 }))
+
+function pickProbeModel(wrapper: ReturnType<typeof mount>, testId: string, value: string) {
+  const select = wrapper
+    .findAllComponents(ProbeModelSelect)
+    .find(c => c.attributes('data-testid') === testId)
+  expect(select, testId).toBeDefined()
+  select!.vm.$emit('update:modelValue', value)
+}
 
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 
@@ -49,6 +59,7 @@ const mountSettings = (extra: Record<string, unknown> = {}, poolMode = true) =>
 
 describe('AccountQualitySettings', () => {
   beforeEach(() => {
+    getProbeModelChoices.mockReset().mockResolvedValue({ models: ['gpt-6.2-sol', 'gpt-6.1'], auto: 'gpt-6.2-sol' })
     getModelProbeModels.mockReset().mockResolvedValue(['gpt-5.5', 'gpt-6-sol'])
     getQualityMetrics.mockReset().mockResolvedValue(null)
     runModelProbe.mockReset()
@@ -61,7 +72,8 @@ describe('AccountQualitySettings', () => {
     const wrapper = mountSettings({ inject_probe_enabled: true, inject_probe_interval_hours: 24 })
     await flushPromises()
     expect(wrapper.find('[data-testid="inject-probe-settings"]').exists()).toBe(true)
-    await wrapper.find('[data-testid="inject-probe-model"]').setValue('gpt-6.2-sol')
+    pickProbeModel(wrapper, 'inject-probe-model', 'gpt-6.2-sol')
+    await flushPromises()
     await wrapper.find('[data-testid="inject-probe-interval"]').setValue('6')
     const target: Record<string, unknown> = { inject_probe_interval_hours: 24 }
     ;(wrapper.vm as unknown as Exposed).applyToExtra(target)
@@ -81,7 +93,8 @@ describe('AccountQualitySettings', () => {
   it('writes IQ probe settings without defaults', async () => {
     const wrapper = mountSettings()
     await flushPromises()
-    await wrapper.get('[data-testid="iq-probe-model"]').setValue('gpt-6.2-sol')
+    pickProbeModel(wrapper, 'iq-probe-model', 'gpt-6.2-sol')
+    await flushPromises()
     await wrapper.get('[data-testid="iq-probe-interval"]').setValue('9999')
     await wrapper.get('[data-testid="iq-probe-concurrency"]').setValue('2')
 
@@ -106,7 +119,8 @@ describe('AccountQualitySettings', () => {
   it('writes probe settings and clamps numbers', async () => {
     const wrapper = mountSettings()
     await flushPromises()
-    await wrapper.get('[data-testid="model-probe-model"]').setValue('gpt-6-sol')
+    pickProbeModel(wrapper, 'model-probe-model', 'gpt-6-sol')
+    await flushPromises()
     await wrapper.get('[data-testid="model-probe-interval"]').setValue('5')
     await wrapper.get('[data-testid="model-probe-samples"]').setValue('9')
     await wrapper.get('[data-testid="model-downgrade-reroll-max"]').setValue('4')
@@ -164,6 +178,21 @@ describe('AccountQualitySettings', () => {
     expect(latest).toContain('gpt-5.6-luna 97.0%')
     expect(latest).toContain('admin.accounts.quality.verdicts.fail')
   })
+  it('keeps every dynamic load default valid under native number step validation', async () => {
+    const wrapper = mountSettings({})
+    await flushPromises()
+    await wrapper.get('[data-testid="dynamic-load-enabled"]').trigger('click')
+    const inputs = wrapper.findAll('input[data-testid^="dynamic-load-"][type="number"]')
+    expect(inputs.length).toBe(5)
+    for (const input of inputs) {
+      const el = input.element as HTMLInputElement
+      const min = Number(el.min)
+      const step = Number(el.step)
+      const value = Number(el.placeholder)
+      expect((value - min) % step, `${el.dataset.testid} default ${value} off grid min ${min} step ${step}`).toBe(0)
+    }
+  })
+
   it('writes dynamic load factor settings as ratios and omits defaults', async () => {
     const wrapper = mountSettings()
     await flushPromises()

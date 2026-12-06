@@ -37,8 +37,18 @@
           </span>
         </div>
       </div>
+      <div data-testid="account-quality-probe-rate">
+        <div class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.probeFailRate') }}</div>
+        <div class="font-medium text-gray-900 dark:text-white">
+          {{ formatRate(metrics.probe_fail_rate) }}
+          <span class="text-gray-500 dark:text-gray-400">({{ metrics.probe_fails }}/{{ metrics.probes }})</span>
+        </div>
+      </div>
       <p class="col-span-2 text-gray-400 sm:col-span-4">
         {{ t('admin.accounts.quality.windowHint', { hours: metrics.window_hours }) }}
+      </p>
+      <p class="col-span-2 text-gray-400 sm:col-span-4" data-testid="account-quality-source-hint">
+        {{ t('admin.accounts.quality.sourceHint') }}
       </p>
     </div>
 
@@ -61,13 +71,7 @@
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div>
           <label class="input-label">{{ t('admin.accounts.quality.probeModel') }}</label>
-          <input
-            v-model.trim="probeModel"
-            type="text"
-            class="input"
-            placeholder="gpt-5.5"
-            data-testid="model-probe-model"
-          />
+          <ProbeModelSelect v-model="probeModel" :account-id="account.id" data-testid="model-probe-model" />
           <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.probeModelHint') }}</p>
         </div>
         <div>
@@ -115,7 +119,7 @@
         <button
           type="button"
           class="btn btn-secondary btn-sm"
-          :disabled="probing || !probeModel"
+          :disabled="probing"
           data-testid="model-probe-run"
           @click="runProbe"
         >
@@ -167,6 +171,7 @@
         </div>
         <p v-if="probeErrorText" class="mt-2 break-words text-amber-700 dark:text-amber-300">{{ probeErrorText }}</p>
       </div>
+      <ModelTraceHistory :account-id="account.id" :refresh-key="latestProbe?.id" />
     </div>
 
     <!-- IQ probe: OpenAI Responses accounts only -->
@@ -288,6 +293,8 @@ import { platformUsesGateway } from '@/constants/platformCatalog'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import type { Account } from '@/types'
 import Select from '@/components/common/Select.vue'
+import ModelTraceHistory from '@/components/account/ModelTraceHistory.vue'
+import ProbeModelSelect from '@/components/account/ProbeModelSelect.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
 
@@ -359,10 +366,11 @@ interface DynamicLoadField {
 }
 const DL_ENABLED_KEY = 'dynamic_load_factor_enabled'
 const dlFields: DynamicLoadField[] = [
-  { key: 'dynamic_load_factor_ttft_good_ms', label: 'ttftGood', def: 4000, min: 100, max: 600000, step: 500 },
-  { key: 'dynamic_load_factor_ttft_bad_ms', label: 'ttftBad', def: 15000, min: 100, max: 600000, step: 1000 },
-  { key: 'dynamic_load_factor_error_rate_bad', label: 'errorRateBad', def: 30, min: 1, max: 100, step: 5, percent: true },
-  { key: 'dynamic_load_factor_min_ratio', label: 'minRatio', def: 20, min: 1, max: 100, step: 5, percent: true },
+  // step must divide (def - min) for the default to pass native validation.
+  { key: 'dynamic_load_factor_ttft_good_ms', label: 'ttftGood', def: 4000, min: 100, max: 600000, step: 100 },
+  { key: 'dynamic_load_factor_ttft_bad_ms', label: 'ttftBad', def: 15000, min: 100, max: 600000, step: 100 },
+  { key: 'dynamic_load_factor_error_rate_bad', label: 'errorRateBad', def: 30, min: 1, max: 100, step: 1, percent: true },
+  { key: 'dynamic_load_factor_min_ratio', label: 'minRatio', def: 20, min: 1, max: 100, step: 1, percent: true },
   { key: 'dynamic_load_factor_sticky_escape_health', label: 'stickyEscape', def: 30, min: 0, max: 100, step: 5, percent: true, allowZero: true }
 ]
 const readDynamicLoadValue = (field: DynamicLoadField): number => {

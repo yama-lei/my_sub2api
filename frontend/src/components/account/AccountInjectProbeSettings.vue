@@ -11,13 +11,7 @@
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <label class="input-label">{{ t('admin.accounts.quality.inject.model') }}</label>
-        <input
-          v-model.trim="model"
-          type="text"
-          class="input"
-          :placeholder="fallbackModel || 'gpt-6.2-sol'"
-          data-testid="inject-probe-model"
-        />
+        <ProbeModelSelect v-model="model" :account-id="account.id" data-testid="inject-probe-model" />
         <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.inject.modelHint') }}</p>
       </div>
       <div>
@@ -41,7 +35,7 @@
       <button
         type="button"
         class="btn btn-secondary btn-sm"
-        :disabled="running || !(model || fallbackModel)"
+        :disabled="running"
         data-testid="inject-probe-run"
         @click="runNow"
       >
@@ -89,7 +83,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import type { AccountQualityEvent, InjectProbeDetail } from '@/api/admin/accounts'
@@ -97,6 +91,7 @@ import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import type { Account } from '@/types'
 import Toggle from '@/components/common/Toggle.vue'
+import ProbeModelSelect from '@/components/account/ProbeModelSelect.vue'
 import Icon from '@/components/icons/Icon.vue'
 import InjectVerdictBadge from '@/components/account/InjectVerdictBadge.vue'
 import InjectProbeDetailView from '@/components/account/InjectProbeDetailView.vue'
@@ -121,7 +116,6 @@ const enabled = ref(extra.inject_probe_enabled === true)
 const model = ref(String(extra.inject_probe_model || ''))
 const intervalHours = ref<number>(readNumber('inject_probe_interval_hours') ?? DEFAULT_INTERVAL)
 // The backend falls back to the ModelTrace model, then the IQ model.
-const fallbackModel = computed(() => String(extra.model_probe_model || extra.iq_probe_model || ''))
 
 const events = ref<AccountQualityEvent[]>([])
 const expanded = ref<number | null>(null)

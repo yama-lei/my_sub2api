@@ -11,7 +11,7 @@
     <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <div>
         <label class="input-label">{{ t('admin.accounts.quality.iq.model') }}</label>
-        <input v-model.trim="model" type="text" class="input" placeholder="gpt-6.2-sol" data-testid="iq-probe-model" />
+        <ProbeModelSelect v-model="model" :account-id="account.id" data-testid="iq-probe-model" />
       </div>
       <div>
         <label class="input-label">{{ t('admin.accounts.quality.iq.interval') }}</label>
@@ -68,7 +68,7 @@
       <button
         type="button"
         class="btn btn-secondary btn-sm"
-        :disabled="running || !model || efforts.length === 0"
+        :disabled="running || efforts.length === 0"
         data-testid="iq-probe-run"
         @click="runNow"
       >
@@ -150,6 +150,7 @@ import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import type { Account } from '@/types'
 import Toggle from '@/components/common/Toggle.vue'
+import ProbeModelSelect from '@/components/account/ProbeModelSelect.vue'
 import Icon from '@/components/icons/Icon.vue'
 
 // Keep in sync with backend/internal/service/account_quality_iq.go.

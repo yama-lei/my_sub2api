@@ -298,7 +298,8 @@ export default {
         runInject: 'Run the prompt injection check now (about 1 minute)',
         doneModelTrace: 'ModelTrace finished: {verdict}',
         runFailed: 'Check failed',
-        settings: 'Check settings (edit account)'
+        settings: 'Check settings',
+        settingsTitle: 'Model check settings'
       },
       columns: {
         modelCheck: 'Model check',
@@ -362,6 +363,14 @@ export default {
         hint: 'Detects upstreams that silently serve a cheaper model than requested (adulteration), and tracks latency and throughput.',
         column: 'Quality',
         adulterationRate: 'Adulteration rate',
+        probeFailRate: 'ModelTrace fail rate',
+        sourceHint: 'Adulteration rate comes from real traffic: the upstream named a different model than requested, or the downgrade guard blocked it. An upstream that lies about the model name is invisible to it. ModelTrace probes actively and identifies the real model from its output distribution, ignoring what the upstream claims. They are independent; read both.',
+        history: {
+          title: 'ModelTrace history',
+          summary: 'Last runs: {pass} pass · {fail} adulterated · {other} other',
+          empty: 'No ModelTrace probes yet.',
+          col: { time: 'Time', verdict: 'Verdict', model: 'Requested model', prediction: 'Identified as', samples: 'Valid samples' }
+        },
         adulterationShort: 'Adult.',
         ttft: 'TTFT p50 / p90',
         ttftShort: 'TTFT',
@@ -399,7 +408,7 @@ export default {
           enabled: 'Scheduled prompt injection check',
           hint: 'Compares the input tokens the upstream bills with the count expected from local o200k tokenization, to find system prompts the upstream adds. Three plain SDK requests come first, then a calibration request of known length to verify the local tokenizer, then Codex-style requests that separate "upstream fills in default Codex instructions" from real injection. Display and alerts only; scheduling is not affected. OpenAI API-key accounts only.',
           model: 'Model',
-          modelHint: 'Empty uses the ModelTrace model, then the IQ model.',
+          modelHint: 'Auto uses the ModelTrace model, then the IQ model, then the newest model the account can serve.',
           interval: 'Interval (hours)',
           intervalHint: 'Default {default} hours.',
           running: 'Checking…',
@@ -474,7 +483,9 @@ export default {
         probeEnabled: 'Scheduled ModelTrace probe',
         probeEnabledHint: 'Periodically asks the account to generate random numbers and fingerprints the output against the ModelTrace bank (GPT-5.x/6.x, Claude) to check which model really answers. Each probe costs a few thousand output tokens per sample.',
         probeModel: 'Probe model',
-        probeModelHint: 'Model sent to the account for probing.',
+        probeModelHint: 'Model sent to the account for probing. Auto picks the newest version the account can serve (Sol/Opus first among equals).',
+        modelAuto: 'Auto ({model})',
+        modelAutoNone: 'Auto (this account has no model to pick)',
         probeExpectedModel: 'Expected model',
         probeExpectedModelHint: 'Fingerprint the probe must match. Auto uses the probe model when it is in the bank.',
         expectedAuto: 'Auto (same as probe model)',

@@ -213,6 +213,7 @@ type AccountQualityService struct {
 	lastInject    map[int64]time.Time
 	runningInject map[int64]bool
 	injectLoaded  bool
+	autoModels    map[int64]autoProbeModelEntry
 
 	stopCh    chan struct{}
 	startOnce sync.Once
@@ -455,7 +456,13 @@ func (s *AccountQualityService) runDueProbes() {
 			continue
 		}
 		cfg := account.GetModelProbeConfig()
-		if !cfg.Enabled || cfg.Model == "" {
+		if !cfg.Enabled {
+			continue
+		}
+		if cfg.Model == "" {
+			cfg.Model = s.AutoProbeModel(s.probeLookupContext(), account)
+		}
+		if cfg.Model == "" {
 			continue
 		}
 		if !s.claimProbe(account.ID, now, time.Duration(cfg.IntervalMinutes)*time.Minute) {
@@ -541,7 +548,10 @@ func (s *AccountQualityService) RunProbeNow(ctx context.Context, accountID int64
 		cfg.ExpectedModel = m
 	}
 	if cfg.Model == "" {
-		return nil, errors.New("probe model is not configured")
+		cfg.Model = s.AutoProbeModel(ctx, account)
+	}
+	if cfg.Model == "" {
+		return nil, errors.New("probe model is not configured and the account has no model to pick")
 	}
 	if !s.claimProbe(accountID, time.Now(), 0) {
 		return nil, ErrModelProbeBusy

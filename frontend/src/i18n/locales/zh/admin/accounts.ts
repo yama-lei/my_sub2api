@@ -144,7 +144,8 @@ export default {
         runInject: '立即运行提示词注入检测（约 1 分钟）',
         doneModelTrace: 'ModelTrace 检测完成：{verdict}',
         runFailed: '检测失败',
-        settings: '检测设置（编辑账号）'
+        settings: '检测设置',
+        settingsTitle: '模型检测设置'
       },
       columns: {
         modelCheck: '模型检测',
@@ -209,6 +210,14 @@ export default {
         column: '质量',
         adulterationRate: '掺假率',
         adulterationShort: '掺假',
+        probeFailRate: 'ModelTrace 失败率',
+        sourceHint: '掺假率来自真实请求：上游返回的模型名与请求不一致，或降级防护拦截；上游若谎报模型名则测不出。ModelTrace 是主动探测，按输出的概率分布识别真实模型，不看上游自称。两者独立，建议一起看。',
+        history: {
+          title: 'ModelTrace 历史',
+          summary: '最近 {pass} 次通过 · {fail} 次掺水 · {other} 次其他',
+          empty: '还没有 ModelTrace 检测记录。',
+          col: { time: '时间', verdict: '结论', model: '请求模型', prediction: '识别结果', samples: '有效样本' }
+        },
         ttft: '首字延迟 p50 / p90',
         ttftShort: 'TTFT',
         tps: '输出 TPS',
@@ -245,7 +254,7 @@ export default {
           enabled: '定时提示词注入检测',
           hint: '统计上游实际计费的 input tokens 与本地按 o200k 分词算出的期望值之差，判断上游是否偷偷加了系统提示词。先用普通 SDK 请求测 3 次，再用一条已知长度的校准请求核对本地分词，最后用 Codex 伪装请求区分“上游给 Codex 补默认 instructions”和“真正的注入”。只用于展示和告警，不影响调度。仅支持 OpenAI API Key 账号。',
           model: '检测模型',
-          modelHint: '留空时用 ModelTrace 的模型，再没有就用智力检测的模型。',
+          modelHint: '选“自动”时，先用 ModelTrace 的模型，再用智力检测的模型，都没有就取账号能用的最新版本。',
           interval: '检测间隔（小时）',
           intervalHint: '默认 {default} 小时。',
           running: '检测中…',
@@ -320,7 +329,9 @@ export default {
         probeEnabled: '定时 ModelTrace 掺水检测',
         probeEnabledHint: '定期让账号生成随机数，并用 ModelTrace 指纹库（GPT-5.x/6.x、Claude）比对输出，判断实际应答的模型。每个样本约消耗数千输出 token。',
         probeModel: '检测模型',
-        probeModelHint: '检测时发给该账号的模型名。',
+        probeModelHint: '检测时发给该账号的模型。选“自动”时用账号能用的最新版本（同版本优先 Sol/Opus）。',
+        modelAuto: '自动（{model}）',
+        modelAutoNone: '自动（该账号暂无可选模型）',
         probeExpectedModel: '期望模型',
         probeExpectedModelHint: '检测结果必须匹配的指纹。“自动”表示与检测模型相同（需在指纹库中）。',
         expectedAuto: '自动（与检测模型相同）',

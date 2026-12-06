@@ -145,7 +145,7 @@ func checkInjectProbeAccount(account *Account, cfg InjectProbeConfig) error {
 		return errors.New("injection probes need an account that uses /v1/responses")
 	}
 	if cfg.Model == "" {
-		return errors.New("injection probe model is not configured")
+		return errors.New("injection probe model is not configured and the account has no model to pick")
 	}
 	return nil
 }
@@ -340,6 +340,9 @@ func (s *AccountQualityService) RunInjectProbeNow(ctx context.Context, accountID
 	cfg := account.GetInjectProbeConfig()
 	if m := strings.TrimSpace(model); m != "" {
 		cfg.Model = m
+	}
+	if cfg.Model == "" && account != nil && account.Platform == PlatformOpenAI {
+		cfg.Model = s.AutoProbeModel(ctx, account)
 	}
 	if err := checkInjectProbeAccount(account, cfg); err != nil {
 		return nil, err
@@ -625,6 +628,9 @@ func (s *AccountQualityService) runDueInjectProbes() {
 			continue
 		}
 		cfg := account.GetInjectProbeConfig()
+		if cfg.Enabled && cfg.Model == "" && account.Platform == PlatformOpenAI {
+			cfg.Model = s.AutoProbeModel(s.probeLookupContext(), account)
+		}
 		if !cfg.Enabled || checkInjectProbeAccount(account, cfg) != nil {
 			continue
 		}

@@ -17,14 +17,16 @@ import (
 // AccountQualityHandler serves per-account quality metrics (adulteration rate,
 // TTFT, TPS) and ModelTrace probe results.
 type AccountQualityHandler struct {
-	qualitySvc  *service.AccountQualityService
-	upstreamSvc *service.UpstreamCheckService
+	qualitySvc   *service.AccountQualityService
+	upstreamSvc  *service.UpstreamCheckService
+	adminService service.AdminService
 }
 
 func NewAccountQualityHandler(qualitySvc *service.AccountQualityService, adminService service.AdminService) *AccountQualityHandler {
 	return &AccountQualityHandler{
-		qualitySvc:  qualitySvc,
-		upstreamSvc: service.NewUpstreamCheckService(qualitySvc, adminService),
+		qualitySvc:   qualitySvc,
+		upstreamSvc:  service.NewUpstreamCheckService(qualitySvc, adminService),
+		adminService: adminService,
 	}
 }
 
@@ -203,6 +205,27 @@ func (h *AccountQualityHandler) InjectProbeStatus(c *gin.Context) {
 // Models the ModelTrace fingerprint bank can identify.
 func (h *AccountQualityHandler) KnownModels(c *gin.Context) {
 	response.Success(c, modeltrace.KnownModels())
+}
+
+// ProbeModelChoices GET /admin/accounts/:id/quality/model-choices
+// The models this account can be probed with (best first) and the one an unset
+// probe model resolves to.
+func (h *AccountQualityHandler) ProbeModelChoices(c *gin.Context) {
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.BadRequest(c, "invalid account id")
+		return
+	}
+	account, err := h.adminService.GetAccount(c.Request.Context(), accountID)
+	if err != nil || account == nil {
+		response.NotFound(c, "Account not found")
+		return
+	}
+	models, auto := h.qualitySvc.ProbeModelChoices(c.Request.Context(), account)
+	if models == nil {
+		models = []string{}
+	}
+	response.Success(c, gin.H{"models": models, "auto": auto})
 }
 
 func parseAccountQualityIDs(raw string) ([]int64, error) {

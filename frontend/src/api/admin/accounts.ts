@@ -1268,6 +1268,17 @@ export async function listQualityEvents(
   return data || []
 }
 
+export interface ProbeModelChoices {
+  models: string[]
+  auto: string
+}
+
+/** Models the account can be probed with (best first) and what "auto" picks. */
+export async function getProbeModelChoices(id: number): Promise<ProbeModelChoices> {
+  const { data } = await apiClient.get<ProbeModelChoices>(`/admin/accounts/${id}/quality/model-choices`)
+  return data
+}
+
 export async function getModelProbeModels(): Promise<string[]> {
   const { data } = await apiClient.get<string[]>('/admin/accounts/quality/probe-models')
   return data || []
@@ -1388,6 +1399,7 @@ export const accountsAPI = {
   getQualityMetrics,
   listQualityEvents,
   getModelProbeModels,
+  getProbeModelChoices,
   runModelProbe,
   runIQProbe,
   getIQProbeStatus,
