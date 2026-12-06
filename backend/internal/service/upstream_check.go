@@ -18,33 +18,49 @@ import (
 )
 
 // Upstream check: an admin enters a base URL and key and runs the account
-// probes (ModelTrace, context injection, IQ) against it. The key is kept only
-// in the in-memory account of the running job, never logged or returned; when
-// the admin chooses to save, an unschedulable OpenAI API-key account is
-// created first and the probes run on it, so the results are stored as usual.
+// probes (ModelTrace, context injection, IQ) against an in-memory account.
+// Results stay with the job; the admin can then save the upstream as an
+// account, which writes the results into its history, run it again, or
+// delete it. The key is held only in server memory for the life of the job
+// (deleted, pruned after 24 hours, or lost on restart); it is never logged
+// or returned.
 const (
 	UpstreamCheckModuleModelTrace = "modeltrace"
 	UpstreamCheckModuleInject     = "inject"
 	UpstreamCheckModuleIQ         = "iq"
 
-	UpstreamCheckStatusRunning = "running"
-	UpstreamCheckStatusDone    = "done"
-	UpstreamCheckStatusFailed  = "failed"
+	UpstreamCheckStatusRunning  = "running"
+	UpstreamCheckStatusDone     = "done"
+	UpstreamCheckStatusFailed   = "failed"
+	UpstreamCheckStatusCanceled = "canceled"
 
-	upstreamCheckJobTTL     = 24 * time.Hour
-	upstreamCheckMaxJobs    = 50
-	upstreamCheckMaxRunning = 3
-	upstreamCheckTimeout    = 2 * time.Hour
-	upstreamCheckMaxNameLen = 100
+	upstreamStepPending  = "pending"
+	upstreamStepRunning  = "running"
+	upstreamStepDone     = "done"
+	upstreamStepFailed   = "failed"
+	upstreamStepCanceled = "canceled"
+
+	upstreamCheckJobTTL         = 24 * time.Hour
+	upstreamCheckMaxJobs        = 50
+	upstreamCheckMaxRunning     = 3
+	upstreamCheckTimeout        = 2 * time.Hour
+	upstreamCheckMaxNameLen     = 100
+	upstreamCheckModelsTimeout  = 20 * time.Second
+	upstreamCheckDefaultConcurr = 10
 )
 
-// ErrUpstreamCheckBusy is returned when too many upstream checks are running.
-var ErrUpstreamCheckBusy = errors.New("too many upstream checks are running; wait for one to finish")
+var (
+	// ErrUpstreamCheckBusy is returned when too many upstream checks are running.
+	ErrUpstreamCheckBusy     = errors.New("too many upstream checks are running; wait for one to finish")
+	ErrUpstreamCheckNotFound = errors.New("upstream check not found")
+	ErrUpstreamCheckRunning  = errors.New("the check is still running")
+	ErrUpstreamCheckSaved    = errors.New("this check is already saved as an account")
+	ErrUpstreamCheckSaving   = errors.New("this check is being saved")
+)
 
-// UpstreamCheckInput starts an upstream check.
+// UpstreamCheckInput starts an upstream check. An empty Model is picked
+// from the upstream's model list.
 type UpstreamCheckInput struct {
-	// Name is a label for the check shown in the job list; it is also the
-	// default account name when the check is saved.
 	Name          string   `json:"name"`
 	BaseURL       string   `json:"base_url"`
 	APIKey        string   `json:"api_key"`
@@ -53,40 +69,70 @@ type UpstreamCheckInput struct {
 	ProxyID       *int64   `json:"proxy_id"`
 	Modules       []string `json:"modules"`
 	IQEfforts     []string `json:"iq_efforts"`
+}
 
-	// Save creates an unschedulable account before the checks run.
-	Save           bool    `json:"save"`
+// UpstreamCheckModelsInput lists the models an upstream serves.
+type UpstreamCheckModelsInput struct {
+	BaseURL string `json:"base_url"`
+	APIKey  string `json:"api_key"`
+	ProxyID *int64 `json:"proxy_id"`
+}
+
+// UpstreamCheckModels is the model list of an upstream, best probe model first.
+type UpstreamCheckModels struct {
+	Models []string `json:"models"`
+	Auto   string   `json:"auto"`
+}
+
+// UpstreamCheckSaveInput saves a finished check as an OpenAI API-key account.
+type UpstreamCheckSaveInput struct {
 	AccountName    string  `json:"account_name"`
 	GroupIDs       []int64 `json:"group_ids"`
 	NewGroupName   string  `json:"new_group_name"`
+	Concurrency    int     `json:"concurrency"`
+	Schedulable    bool    `json:"schedulable"`
 	EnableSchedule bool    `json:"enable_schedule"`
 }
 
 // UpstreamCheckStep is the state of one module of a check.
 type UpstreamCheckStep struct {
 	Module     string                 `json:"module"`
-	Status     string                 `json:"status"` // pending | running | done | failed
+	Status     string                 `json:"status"` // pending | running | done | failed | canceled
 	Error      string                 `json:"error,omitempty"`
+	Done       int                    `json:"done"`
+	Total      int                    `json:"total"`
 	Events     []*AccountQualityEvent `json:"events,omitempty"`
 	StartedAt  *time.Time             `json:"started_at,omitempty"`
 	FinishedAt *time.Time             `json:"finished_at,omitempty"`
 }
 
-// UpstreamCheckJob is the API view of a check. It never holds the key.
+// UpstreamCheckJob is the API view of a check. The key lives only in the
+// unexported input, which is never encoded or copied out.
 type UpstreamCheckJob struct {
-	ID         string               `json:"id"`
-	Name       string               `json:"name,omitempty"`
-	Status     string               `json:"status"`
-	BaseURL    string               `json:"base_url"`
-	KeyHint    string               `json:"key_hint"`
-	Model      string               `json:"model"`
-	ProxyID    *int64               `json:"proxy_id,omitempty"`
-	AccountID  *int64               `json:"account_id,omitempty"`
-	GroupIDs   []int64              `json:"group_ids,omitempty"`
-	Steps      []*UpstreamCheckStep `json:"steps"`
-	Error      string               `json:"error,omitempty"`
-	CreatedAt  time.Time            `json:"created_at"`
-	FinishedAt *time.Time           `json:"finished_at,omitempty"`
+	ID            string               `json:"id"`
+	Name          string               `json:"name,omitempty"`
+	Status        string               `json:"status"`
+	BaseURL       string               `json:"base_url"`
+	KeyHint       string               `json:"key_hint"`
+	Model         string               `json:"model"`
+	ExpectedModel string               `json:"expected_model"`
+	AutoModel     bool                 `json:"auto_model,omitempty"`
+	ProxyID       *int64               `json:"proxy_id,omitempty"`
+	IQEfforts     []string             `json:"iq_efforts,omitempty"`
+	AccountID     *int64               `json:"account_id,omitempty"`
+	AccountName   string               `json:"account_name,omitempty"`
+	GroupIDs      []int64              `json:"group_ids,omitempty"`
+	SavedAt       *time.Time           `json:"saved_at,omitempty"`
+	SaveWarning   string               `json:"save_warning,omitempty"`
+	Steps         []*UpstreamCheckStep `json:"steps"`
+	Error         string               `json:"error,omitempty"`
+	CreatedAt     time.Time            `json:"created_at"`
+	FinishedAt    *time.Time           `json:"finished_at,omitempty"`
+
+	in       UpstreamCheckInput
+	cancel   context.CancelFunc
+	canceled bool
+	saving   bool
 }
 
 // UpstreamCheckService runs and keeps upstream checks in memory.
@@ -125,123 +171,361 @@ func normalizeUpstreamCheckModules(modules []string) []string {
 	return out
 }
 
-func validateUpstreamCheckInput(in *UpstreamCheckInput) error {
-	in.Name = strings.TrimSpace(in.Name)
-	in.BaseURL = strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
-	in.APIKey = strings.TrimSpace(in.APIKey)
-	in.Model = strings.TrimSpace(in.Model)
-	in.ExpectedModel = strings.TrimSpace(in.ExpectedModel)
-	in.Modules = normalizeUpstreamCheckModules(in.Modules)
-	u, err := url.Parse(in.BaseURL)
+func normalizeUpstreamEndpoint(baseURL, apiKey *string) error {
+	*baseURL = strings.TrimRight(strings.TrimSpace(*baseURL), "/")
+	*apiKey = strings.TrimSpace(*apiKey)
+	u, err := url.Parse(*baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("base_url must be an http(s) URL")
 	}
-	if utf8.RuneCountInString(in.Name) > upstreamCheckMaxNameLen {
-		return fmt.Errorf("name must be %d characters or fewer", upstreamCheckMaxNameLen)
-	}
-	if in.APIKey == "" {
+	if *apiKey == "" {
 		return errors.New("api_key is required")
-	}
-	if in.Model == "" {
-		return errors.New("model is required")
-	}
-	if len(in.Modules) == 0 {
-		return errors.New("select at least one check")
-	}
-	if in.ExpectedModel == "" {
-		in.ExpectedModel = in.Model
-	}
-	if in.Save && len(in.GroupIDs) == 0 && strings.TrimSpace(in.NewGroupName) == "" {
-		return errors.New("choose a group or a new group name to save the account")
 	}
 	return nil
 }
 
-// Start validates the input, optionally saves the account and runs the
-// checks in the background.
-func (s *UpstreamCheckService) Start(ctx context.Context, in UpstreamCheckInput) (*UpstreamCheckJob, error) {
-	if err := validateUpstreamCheckInput(&in); err != nil {
-		return nil, err
+func validateUpstreamCheckInput(in *UpstreamCheckInput) error {
+	in.Name = strings.TrimSpace(in.Name)
+	in.Model = strings.TrimSpace(in.Model)
+	in.ExpectedModel = strings.TrimSpace(in.ExpectedModel)
+	in.Modules = normalizeUpstreamCheckModules(in.Modules)
+	if err := normalizeUpstreamEndpoint(&in.BaseURL, &in.APIKey); err != nil {
+		return err
 	}
-	s.mu.Lock()
-	s.pruneLocked(time.Now())
-	running := 0
-	for _, j := range s.jobs {
-		if j.Status == UpstreamCheckStatusRunning {
-			running++
-		}
+	if utf8.RuneCountInString(in.Name) > upstreamCheckMaxNameLen {
+		return fmt.Errorf("name must be %d characters or fewer", upstreamCheckMaxNameLen)
 	}
-	s.mu.Unlock()
-	if running >= upstreamCheckMaxRunning {
-		return nil, ErrUpstreamCheckBusy
+	if len(in.Modules) == 0 {
+		return errors.New("select at least one check")
 	}
+	if in.Model != "" && in.ExpectedModel == "" {
+		in.ExpectedModel = in.Model
+	}
+	return nil
+}
 
+func upstreamHost(baseURL string) string {
+	if u, err := url.Parse(baseURL); err == nil {
+		return u.Host
+	}
+	return ""
+}
+
+// probeAccount builds the in-memory account the probes run on.
+func (s *UpstreamCheckService) probeAccount(ctx context.Context, baseURL, apiKey string, proxyID *int64) (*Account, error) {
 	account := &Account{
 		Name:        "upstream-check",
 		Platform:    PlatformOpenAI,
 		Type:        AccountTypeAPIKey,
-		Credentials: map[string]any{"base_url": in.BaseURL, "api_key": in.APIKey},
+		Credentials: map[string]any{"base_url": baseURL, "api_key": apiKey},
 		Extra:       map[string]any{},
 		Concurrency: 2,
 		Status:      StatusActive,
 	}
-	if in.ProxyID != nil && *in.ProxyID > 0 {
-		proxy, err := s.admin.GetProxy(ctx, *in.ProxyID)
+	if proxyID != nil && *proxyID > 0 {
+		proxy, err := s.admin.GetProxy(ctx, *proxyID)
 		if err != nil {
 			return nil, fmt.Errorf("load proxy: %w", err)
 		}
-		account.ProxyID = in.ProxyID
+		account.ProxyID = proxyID
 		account.Proxy = proxy
+	}
+	return account, nil
+}
+
+// ListModels asks the upstream for its models. It doubles as a connection
+// and key test for the form.
+func (s *UpstreamCheckService) ListModels(ctx context.Context, in UpstreamCheckModelsInput) (*UpstreamCheckModels, error) {
+	if err := normalizeUpstreamEndpoint(&in.BaseURL, &in.APIKey); err != nil {
+		return nil, err
+	}
+	account, err := s.probeAccount(ctx, in.BaseURL, in.APIKey, in.ProxyID)
+	if err != nil {
+		return nil, err
+	}
+	return s.listModels(ctx, account)
+}
+
+func (s *UpstreamCheckService) listModels(ctx context.Context, account *Account) (*UpstreamCheckModels, error) {
+	if s.quality == nil || s.quality.accountTestSvc == nil {
+		return nil, errors.New("model discovery is unavailable")
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, upstreamCheckModelsTimeout)
+	defer cancel()
+	list, err := s.quality.accountTestSvc.FetchOpenAIAccountModels(lookupCtx, account)
+	if err != nil {
+		return nil, fmt.Errorf("list upstream models: %w", err)
+	}
+	ids := make([]string, 0, len(list))
+	for _, m := range list {
+		ids = append(ids, m.ID)
+	}
+	return rankUpstreamModels(ids), nil
+}
+
+// rankUpstreamModels puts the probe-worthy models first, best first, then
+// the rest alphabetically.
+func rankUpstreamModels(ids []string) *UpstreamCheckModels {
+	ranked := RankProbeModels(ids)
+	seen := make(map[string]bool, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, id := range ranked {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	var rest []string
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" && !seen[id] {
+			seen[id] = true
+			rest = append(rest, id)
+		}
+	}
+	sort.Strings(rest)
+	res := &UpstreamCheckModels{Models: append(out, rest...)}
+	if len(ranked) > 0 {
+		res.Auto = ranked[0]
+	}
+	return res
+}
+
+// Start validates the input and runs the checks in the background.
+func (s *UpstreamCheckService) Start(ctx context.Context, in UpstreamCheckInput) (*UpstreamCheckJob, error) {
+	if err := validateUpstreamCheckInput(&in); err != nil {
+		return nil, err
+	}
+	if s.runningCount() >= upstreamCheckMaxRunning {
+		return nil, ErrUpstreamCheckBusy
+	}
+	account, err := s.probeAccount(ctx, in.BaseURL, in.APIKey, in.ProxyID)
+	if err != nil {
+		return nil, err
+	}
+	autoModel := false
+	if in.Model == "" {
+		models, err := s.listModels(ctx, account)
+		if err != nil {
+			return nil, fmt.Errorf("no model given and %v; enter a model", err)
+		}
+		if models.Auto == "" {
+			return nil, errors.New("no model given and none of the upstream's models can be probed; enter a model")
+		}
+		in.Model, autoModel = models.Auto, true
+		if in.ExpectedModel == "" {
+			in.ExpectedModel = in.Model
+		}
 	}
 
 	job := &UpstreamCheckJob{
-		ID:        uuid.NewString(),
-		Name:      in.Name,
-		Status:    UpstreamCheckStatusRunning,
-		BaseURL:   in.BaseURL,
-		KeyHint:   upstreamKeyHint(in.APIKey),
-		Model:     in.Model,
-		ProxyID:   in.ProxyID,
-		CreatedAt: time.Now(),
+		ID:            uuid.NewString(),
+		Name:          in.Name,
+		Status:        UpstreamCheckStatusRunning,
+		BaseURL:       in.BaseURL,
+		KeyHint:       upstreamKeyHint(in.APIKey),
+		Model:         in.Model,
+		ExpectedModel: in.ExpectedModel,
+		AutoModel:     autoModel,
+		ProxyID:       in.ProxyID,
+		CreatedAt:     time.Now(),
+		in:            in,
 	}
 	for _, m := range in.Modules {
-		job.Steps = append(job.Steps, &UpstreamCheckStep{Module: m, Status: "pending"})
+		job.Steps = append(job.Steps, &UpstreamCheckStep{Module: m, Status: upstreamStepPending, Total: upstreamModuleTotal(account, m, in)})
+		if m == UpstreamCheckModuleIQ {
+			job.IQEfforts = iqEffortsFor(account, in)
+		}
 	}
 
-	if in.Save {
-		saved, groupIDs, err := s.saveAccount(ctx, in)
-		if err != nil {
-			return nil, err
-		}
-		account = saved
-		job.AccountID = &saved.ID
-		job.GroupIDs = groupIDs
-	}
+	runCtx, cancelStop := s.quality.stopContext()
+	jobCtx, cancel := context.WithTimeout(runCtx, upstreamCheckTimeout)
+	job.cancel = cancel
 
 	s.mu.Lock()
+	s.pruneLocked(time.Now())
+	if s.runningCountLocked() >= upstreamCheckMaxRunning {
+		s.mu.Unlock()
+		cancel()
+		cancelStop()
+		return nil, ErrUpstreamCheckBusy
+	}
 	s.jobs[job.ID] = job
 	s.mu.Unlock()
 
-	runCtx, cancelStop := s.quality.stopContext()
 	s.quality.wg.Add(1)
 	go func() {
 		defer s.quality.wg.Done()
 		defer cancelStop()
-		ctx, cancel := context.WithTimeout(runCtx, upstreamCheckTimeout)
 		defer cancel()
-		s.run(ctx, job, account, in)
+		s.run(jobCtx, job, account)
 	}()
 	return s.snapshot(job), nil
 }
 
-// saveAccount creates the account without groups, makes it unschedulable and
-// only then binds the groups, so it never takes traffic before an admin
-// enables it.
-func (s *UpstreamCheckService) saveAccount(ctx context.Context, in UpstreamCheckInput) (*Account, []int64, error) {
-	groupIDs := append([]int64(nil), in.GroupIDs...)
-	if name := strings.TrimSpace(in.NewGroupName); name != "" {
+func iqEffortsFor(account *Account, in UpstreamCheckInput) []string {
+	if e := normalizeIQList(in.IQEfforts, iqProbeAllowedEfforts); len(e) > 0 {
+		return e
+	}
+	return account.GetIQProbeConfig().Efforts
+}
+
+// upstreamModuleTotal is the number of events a module produces, for the
+// progress bar.
+func upstreamModuleTotal(account *Account, module string, in UpstreamCheckInput) int {
+	if module == UpstreamCheckModuleIQ {
+		return len(iqEffortsFor(account, in)) * len(account.GetIQProbeConfig().Suites)
+	}
+	return 1
+}
+
+// Rerun starts a new check with the same settings and key.
+func (s *UpstreamCheckService) Rerun(ctx context.Context, id string) (*UpstreamCheckJob, error) {
+	s.mu.Lock()
+	job, ok := s.jobs[id]
+	if !ok {
+		s.mu.Unlock()
+		return nil, ErrUpstreamCheckNotFound
+	}
+	in := job.in
+	in.Modules = make([]string, 0, len(job.Steps))
+	for _, st := range job.Steps {
+		in.Modules = append(in.Modules, st.Module)
+	}
+	in.IQEfforts = append([]string(nil), job.IQEfforts...)
+	if job.AutoModel {
+		// Pick again: the upstream may list a newer model now.
+		in.Model, in.ExpectedModel = "", ""
+	}
+	s.mu.Unlock()
+	return s.Start(ctx, in)
+}
+
+// Cancel stops a running check; finished steps keep their results.
+func (s *UpstreamCheckService) Cancel(id string) (*UpstreamCheckJob, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	job, ok := s.jobs[id]
+	if !ok {
+		return nil, ErrUpstreamCheckNotFound
+	}
+	if job.Status == UpstreamCheckStatusRunning && job.cancel != nil {
+		job.canceled = true
+		job.cancel()
+	}
+	return copyUpstreamCheckJob(job), nil
+}
+
+// Delete forgets a check and its key, stopping it first if it runs.
+func (s *UpstreamCheckService) Delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	job, ok := s.jobs[id]
+	if !ok {
+		return ErrUpstreamCheckNotFound
+	}
+	if job.saving {
+		return ErrUpstreamCheckSaving
+	}
+	if job.Status == UpstreamCheckStatusRunning && job.cancel != nil {
+		job.canceled = true
+		job.cancel()
+	}
+	job.in = UpstreamCheckInput{}
+	delete(s.jobs, id)
+	return nil
+}
+
+// Save creates an OpenAI API-key account from a finished check and writes
+// the check's results into its history.
+func (s *UpstreamCheckService) Save(ctx context.Context, id string, req UpstreamCheckSaveInput) (*UpstreamCheckJob, error) {
+	s.mu.Lock()
+	job, ok := s.jobs[id]
+	switch {
+	case !ok:
+		s.mu.Unlock()
+		return nil, ErrUpstreamCheckNotFound
+	case job.Status == UpstreamCheckStatusRunning:
+		s.mu.Unlock()
+		return nil, ErrUpstreamCheckRunning
+	case job.AccountID != nil:
+		s.mu.Unlock()
+		return nil, ErrUpstreamCheckSaved
+	case job.saving:
+		s.mu.Unlock()
+		return nil, ErrUpstreamCheckSaving
+	}
+	job.saving = true
+	in := job.in
+	modules := make([]string, 0, len(job.Steps))
+	var events []*AccountQualityEvent
+	for _, st := range job.Steps {
+		modules = append(modules, st.Module)
+		events = append(events, st.Events...)
+	}
+	jobName := job.Name
+	s.mu.Unlock()
+	defer s.update(func() { job.saving = false })
+
+	account, groupIDs, err := s.saveAccount(ctx, in, jobName, modules, req)
+	if err != nil {
+		return nil, err
+	}
+
+	failed := 0
+	if s.quality != nil && s.quality.repo != nil {
+		for _, ev := range events {
+			if ev == nil {
+				continue
+			}
+			e := *ev
+			e.ID, e.AccountID = 0, account.ID
+			if err := s.quality.repo.InsertEvent(ctx, &e); err != nil {
+				failed++
+			}
+		}
+	}
+	now := time.Now()
+	s.update(func() {
+		job.AccountID = &account.ID
+		job.AccountName = account.Name
+		job.GroupIDs = groupIDs
+		job.SavedAt = &now
+		if failed > 0 {
+			job.SaveWarning = fmt.Sprintf("account saved, but %d of %d results could not be written to its history", failed, len(events))
+		}
+	})
+	logger.L().Info("upstream_check.saved",
+		zap.String("job_id", job.ID),
+		zap.Int64("account_id", account.ID),
+		zap.Int("events", len(events)),
+		zap.Int("events_failed", failed),
+	)
+	return s.snapshot(job), nil
+}
+
+// saveAccount creates the account without groups, pauses scheduling unless
+// asked not to, and only then binds the groups, so a paused account never
+// takes traffic.
+func (s *UpstreamCheckService) saveAccount(ctx context.Context, in UpstreamCheckInput, jobName string, modules []string, req UpstreamCheckSaveInput) (*Account, []int64, error) {
+	name := strings.TrimSpace(req.AccountName)
+	if name == "" {
+		name = jobName
+	}
+	if name == "" {
+		name = upstreamHost(in.BaseURL)
+	}
+	if utf8.RuneCountInString(name) > upstreamCheckMaxNameLen {
+		return nil, nil, fmt.Errorf("account name must be %d characters or fewer", upstreamCheckMaxNameLen)
+	}
+	concurrency := req.Concurrency
+	if concurrency <= 0 {
+		concurrency = upstreamCheckDefaultConcurr
+	}
+
+	groupIDs := append([]int64(nil), req.GroupIDs...)
+	if gname := strings.TrimSpace(req.NewGroupName); gname != "" {
 		group, err := s.admin.CreateGroup(ctx, &CreateGroupInput{
-			Name:             name,
+			Name:             gname,
 			Description:      "Created by the upstream check",
 			Platform:         PlatformOpenAI,
 			RateMultiplier:   1,
@@ -252,23 +536,15 @@ func (s *UpstreamCheckService) saveAccount(ctx context.Context, in UpstreamCheck
 		}
 		groupIDs = append(groupIDs, group.ID)
 	}
-	name := strings.TrimSpace(in.AccountName)
-	if name == "" {
-		name = in.Name
-	}
-	if name == "" {
-		if u, err := url.Parse(in.BaseURL); err == nil {
-			name = u.Host
-		}
-	}
+
 	extra := map[string]any{
 		modelProbeModelExtraKey:    in.Model,
 		modelProbeExpectedExtraKey: in.ExpectedModel,
 		injectProbeModelExtraKey:   in.Model,
 		iqProbeModelExtraKey:       in.Model,
 	}
-	if in.EnableSchedule {
-		for _, m := range in.Modules {
+	if req.EnableSchedule {
+		for _, m := range modules {
 			switch m {
 			case UpstreamCheckModuleModelTrace:
 				extra[modelProbeEnabledExtraKey] = true
@@ -286,14 +562,16 @@ func (s *UpstreamCheckService) saveAccount(ctx context.Context, in UpstreamCheck
 		Credentials:          map[string]any{"base_url": in.BaseURL, "api_key": in.APIKey},
 		Extra:                extra,
 		ProxyID:              in.ProxyID,
-		Concurrency:          2,
+		Concurrency:          concurrency,
 		SkipDefaultGroupBind: true,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("create account: %w", err)
 	}
-	if _, err := s.admin.SetAccountSchedulable(ctx, account.ID, false); err != nil {
-		return nil, nil, fmt.Errorf("account %d created but could not be made unschedulable: %w", account.ID, err)
+	if !req.Schedulable {
+		if _, err := s.admin.SetAccountSchedulable(ctx, account.ID, false); err != nil {
+			return nil, nil, fmt.Errorf("account %d created but could not be paused: %w", account.ID, err)
+		}
 	}
 	if len(groupIDs) > 0 {
 		if _, err := s.admin.UpdateAccount(ctx, account.ID, &UpdateAccountInput{GroupIDs: &groupIDs}); err != nil {
@@ -303,44 +581,66 @@ func (s *UpstreamCheckService) saveAccount(ctx context.Context, in UpstreamCheck
 	return account, groupIDs, nil
 }
 
-func (s *UpstreamCheckService) run(ctx context.Context, job *UpstreamCheckJob, account *Account, in UpstreamCheckInput) {
-	if account.ID <= 0 {
-		// Unsaved account: probes use the in-memory account and results stay
-		// in the job, not in the database. A saved account is loaded by ID
-		// like any other and its results are stored.
-		ctx = WithProbeAccount(ctx, account)
-		ctx = WithQualityEventSink(ctx, func(*AccountQualityEvent) {})
-	}
+func (s *UpstreamCheckService) run(ctx context.Context, job *UpstreamCheckJob, account *Account) {
+	// Probes use the in-memory account; their events come back through the
+	// sink, so the job shows progress and nothing is written to the database.
+	ctx = WithProbeAccount(ctx, account)
+	in := job.in
 	failed := 0
 	for _, step := range job.Steps {
+		if ctx.Err() != nil {
+			s.update(func() { step.Status = upstreamStepCanceled })
+			continue
+		}
 		now := time.Now()
-		s.update(func() { step.Status, step.StartedAt = "running", &now })
-		events, err := s.runModule(ctx, account, step.Module, in)
+		s.update(func() { step.Status, step.StartedAt = upstreamStepRunning, &now })
+		stepCtx := WithQualityEventSink(ctx, func(ev *AccountQualityEvent) {
+			s.update(func() {
+				step.Events = append(step.Events, ev)
+				step.Done = len(step.Events)
+			})
+		})
+		events, err := s.runModule(stepCtx, account, step.Module, in)
 		done := time.Now()
 		s.update(func() {
-			step.Events = events
+			if len(step.Events) == 0 && len(events) > 0 {
+				step.Events = events
+				step.Done = len(events)
+			}
 			step.FinishedAt = &done
-			if err != nil {
-				step.Status, step.Error = "failed", err.Error()
+			switch {
+			case job.canceled:
+				step.Status = upstreamStepCanceled
+			case err != nil:
+				step.Status, step.Error = upstreamStepFailed, err.Error()
 				failed++
-			} else {
-				step.Status = "done"
+			default:
+				step.Status = upstreamStepDone
 			}
 		})
 	}
 	finished := time.Now()
+	var canceled bool
 	s.update(func() {
 		job.FinishedAt = &finished
-		job.Status = UpstreamCheckStatusDone
-		if failed == len(job.Steps) {
+		job.cancel = nil
+		canceled = job.canceled
+		switch {
+		case job.canceled:
+			job.Status = UpstreamCheckStatusCanceled
+		case ctx.Err() != nil:
+			job.Status, job.Error = UpstreamCheckStatusFailed, "timed out"
+		case failed == len(job.Steps):
 			job.Status = UpstreamCheckStatusFailed
+		default:
+			job.Status = UpstreamCheckStatusDone
 		}
 	})
 	logger.L().Info("upstream_check.done",
 		zap.String("job_id", job.ID),
-		zap.Int64("account_id", account.ID),
 		zap.String("model", in.Model),
 		zap.Int("failed_steps", failed),
+		zap.Bool("canceled", canceled),
 	)
 }
 
@@ -362,9 +662,7 @@ func (s *UpstreamCheckService) runModule(ctx context.Context, account *Account, 
 	case UpstreamCheckModuleIQ:
 		cfg := account.GetIQProbeConfig()
 		cfg.Model = in.Model
-		if e := normalizeIQList(in.IQEfforts, iqProbeAllowedEfforts); len(e) > 0 {
-			cfg.Efforts = e
-		}
+		cfg.Efforts = iqEffortsFor(account, in)
 		if err := checkIQProbeAccount(account, cfg); err != nil {
 			return nil, err
 		}
@@ -386,6 +684,22 @@ func (s *UpstreamCheckService) update(fn func()) {
 	fn()
 }
 
+func (s *UpstreamCheckService) runningCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runningCountLocked()
+}
+
+func (s *UpstreamCheckService) runningCountLocked() int {
+	n := 0
+	for _, j := range s.jobs {
+		if j.Status == UpstreamCheckStatusRunning {
+			n++
+		}
+	}
+	return n
+}
+
 // snapshot copies a job under the lock so callers can encode it safely.
 func (s *UpstreamCheckService) snapshot(job *UpstreamCheckJob) *UpstreamCheckJob {
 	s.mu.Lock()
@@ -393,15 +707,35 @@ func (s *UpstreamCheckService) snapshot(job *UpstreamCheckJob) *UpstreamCheckJob
 	return copyUpstreamCheckJob(job)
 }
 
+// copyUpstreamCheckJob copies the public fields only: never the key.
 func copyUpstreamCheckJob(job *UpstreamCheckJob) *UpstreamCheckJob {
-	out := *job
-	out.Steps = make([]*UpstreamCheckStep, len(job.Steps))
+	out := &UpstreamCheckJob{
+		ID:            job.ID,
+		Name:          job.Name,
+		Status:        job.Status,
+		BaseURL:       job.BaseURL,
+		KeyHint:       job.KeyHint,
+		Model:         job.Model,
+		ExpectedModel: job.ExpectedModel,
+		AutoModel:     job.AutoModel,
+		ProxyID:       job.ProxyID,
+		IQEfforts:     append([]string(nil), job.IQEfforts...),
+		AccountID:     job.AccountID,
+		AccountName:   job.AccountName,
+		GroupIDs:      append([]int64(nil), job.GroupIDs...),
+		SavedAt:       job.SavedAt,
+		SaveWarning:   job.SaveWarning,
+		Error:         job.Error,
+		CreatedAt:     job.CreatedAt,
+		FinishedAt:    job.FinishedAt,
+		Steps:         make([]*UpstreamCheckStep, len(job.Steps)),
+	}
 	for i, st := range job.Steps {
 		c := *st
 		c.Events = append([]*AccountQualityEvent(nil), st.Events...)
 		out.Steps[i] = &c
 	}
-	return &out
+	return out
 }
 
 // Get returns a copy of the job.
@@ -428,15 +762,16 @@ func (s *UpstreamCheckService) List() []*UpstreamCheckJob {
 	return out
 }
 
-// pruneLocked drops finished jobs past their TTL and the oldest finished jobs
-// beyond the cap.
+// pruneLocked drops finished jobs (and their keys) past their TTL and the
+// oldest finished jobs beyond the cap.
 func (s *UpstreamCheckService) pruneLocked(now time.Time) {
 	var finished []*UpstreamCheckJob
 	for id, j := range s.jobs {
-		if j.Status == UpstreamCheckStatusRunning {
+		if j.Status == UpstreamCheckStatusRunning || j.saving {
 			continue
 		}
 		if now.Sub(j.CreatedAt) > upstreamCheckJobTTL {
+			j.in = UpstreamCheckInput{}
 			delete(s.jobs, id)
 			continue
 		}
@@ -450,6 +785,7 @@ func (s *UpstreamCheckService) pruneLocked(now time.Time) {
 		if len(s.jobs) <= upstreamCheckMaxJobs {
 			break
 		}
+		j.in = UpstreamCheckInput{}
 		delete(s.jobs, j.ID)
 	}
 }

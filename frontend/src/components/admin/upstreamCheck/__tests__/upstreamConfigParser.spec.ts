@@ -11,7 +11,7 @@ describe('parseUpstreamConfig', () => {
 export ANTHROPIC_AUTH_TOKEN="${KEY_A}"
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`
     expect(parseUpstreamConfig(text)).toEqual([
-      { base_url: 'https://relay.example.com', api_key: KEY_A, model: '' }
+      { base_url: 'https://relay.example.com', api_key: KEY_A, model: '', source: 'anthropic' }
     ])
   })
 
@@ -24,8 +24,8 @@ export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`
 }
 { "baseURL": "https://other.example.com/v1", "apiKey": "${KEY_B}" }`
     expect(parseUpstreamConfig(text)).toEqual([
-      { base_url: 'https://relay.example.com', api_key: KEY_A, model: '' },
-      { base_url: 'https://other.example.com/v1', api_key: KEY_B, model: '' }
+      { base_url: 'https://relay.example.com', api_key: KEY_A, model: '', source: 'anthropic' },
+      { base_url: 'https://other.example.com/v1', api_key: KEY_B, model: '', source: 'generic' }
     ])
   })
 
@@ -39,7 +39,7 @@ base_url = "https://toml.example.com/v1"
 model_catalog_url = "https://toml.example.com/v1/models"
 experimental_bearer_token = "${KEY_C}"`
     expect(parseUpstreamConfig(text)).toEqual([
-      { base_url: 'https://toml.example.com/v1', api_key: KEY_C, model: 'gpt-6.1-sol' }
+      { base_url: 'https://toml.example.com/v1', api_key: KEY_C, model: 'gpt-6.1-sol', source: 'openai' }
     ])
   })
 
@@ -57,15 +57,23 @@ export ANTHROPIC_AUTH_TOKEN="${KEY_A}"
 
   it('skips placeholder values', () => {
     expect(parseUpstreamConfig('ANTHROPIC_AUTH_TOKEN="${KEY}"\nANTHROPIC_BASE_URL="https://x.example.com"')).toEqual([
-      { base_url: 'https://x.example.com', api_key: '', model: '' }
+      { base_url: 'https://x.example.com', api_key: '', model: '', source: 'generic' }
     ])
   })
 
   it('falls back to bare sk- keys and URLs in free text', () => {
     const text = `use https://free.example.com with ${KEY_B} please`
     expect(parseUpstreamConfig(text)).toEqual([
-      { base_url: 'https://free.example.com', api_key: KEY_B, model: '' }
+      { base_url: 'https://free.example.com', api_key: KEY_B, model: '', source: 'generic' }
     ])
+  })
+
+  it('treats a URL with and without /v1 as the same upstream', () => {
+    const text = `ANTHROPIC_BASE_URL="https://same.example.com"
+ANTHROPIC_AUTH_TOKEN="${KEY_A}"
+base_url = "https://same.example.com/v1"
+api_key = "${KEY_A}"`
+    expect(parseUpstreamConfig(text)).toHaveLength(1)
   })
 
   it('returns nothing for unrelated text', () => {

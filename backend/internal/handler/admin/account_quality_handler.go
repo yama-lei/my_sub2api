@@ -253,9 +253,25 @@ func parseAccountQualityIDs(raw string) ([]int64, error) {
 	return ids, nil
 }
 
+// upstreamCheckError maps upstream check errors to HTTP statuses.
+func upstreamCheckError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, service.ErrUpstreamCheckBusy):
+		response.Error(c, http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, service.ErrUpstreamCheckNotFound):
+		response.NotFound(c, err.Error())
+	case errors.Is(err, service.ErrUpstreamCheckRunning),
+		errors.Is(err, service.ErrUpstreamCheckSaved),
+		errors.Is(err, service.ErrUpstreamCheckSaving):
+		response.Error(c, http.StatusConflict, err.Error())
+	default:
+		response.BadRequest(c, err.Error())
+	}
+}
+
 // StartUpstreamCheck POST /admin/upstream-checks
 // Runs the chosen probes against a base URL and key in the background. The
-// key is never stored unless save is set (then as a new unschedulable account).
+// key stays in server memory with the job so it can be saved or re-run.
 func (h *AccountQualityHandler) StartUpstreamCheck(c *gin.Context) {
 	var req service.UpstreamCheckInput
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -264,14 +280,26 @@ func (h *AccountQualityHandler) StartUpstreamCheck(c *gin.Context) {
 	}
 	job, err := h.upstreamSvc.Start(c.Request.Context(), req)
 	if err != nil {
-		if errors.Is(err, service.ErrUpstreamCheckBusy) {
-			response.Error(c, http.StatusTooManyRequests, err.Error())
-			return
-		}
-		response.BadRequest(c, err.Error())
+		upstreamCheckError(c, err)
 		return
 	}
 	response.Success(c, job)
+}
+
+// ListUpstreamCheckModels POST /admin/upstream-checks/models
+// Lists the upstream's models; the form uses it as a connection test too.
+func (h *AccountQualityHandler) ListUpstreamCheckModels(c *gin.Context) {
+	var req service.UpstreamCheckModelsInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid request")
+		return
+	}
+	models, err := h.upstreamSvc.ListModels(c.Request.Context(), req)
+	if err != nil {
+		upstreamCheckError(c, err)
+		return
+	}
+	response.Success(c, models)
 }
 
 // ListUpstreamChecks GET /admin/upstream-checks
@@ -287,4 +315,50 @@ func (h *AccountQualityHandler) GetUpstreamCheck(c *gin.Context) {
 		return
 	}
 	response.Success(c, job)
+}
+
+// SaveUpstreamCheck POST /admin/upstream-checks/:id/save
+// Saves a finished check as an account and writes its results to history.
+func (h *AccountQualityHandler) SaveUpstreamCheck(c *gin.Context) {
+	var req service.UpstreamCheckSaveInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid request")
+		return
+	}
+	job, err := h.upstreamSvc.Save(c.Request.Context(), c.Param("id"), req)
+	if err != nil {
+		upstreamCheckError(c, err)
+		return
+	}
+	response.Success(c, job)
+}
+
+// RerunUpstreamCheck POST /admin/upstream-checks/:id/rerun
+func (h *AccountQualityHandler) RerunUpstreamCheck(c *gin.Context) {
+	job, err := h.upstreamSvc.Rerun(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		upstreamCheckError(c, err)
+		return
+	}
+	response.Success(c, job)
+}
+
+// CancelUpstreamCheck POST /admin/upstream-checks/:id/cancel
+func (h *AccountQualityHandler) CancelUpstreamCheck(c *gin.Context) {
+	job, err := h.upstreamSvc.Cancel(c.Param("id"))
+	if err != nil {
+		upstreamCheckError(c, err)
+		return
+	}
+	response.Success(c, job)
+}
+
+// DeleteUpstreamCheck DELETE /admin/upstream-checks/:id
+// Forgets the check and its key.
+func (h *AccountQualityHandler) DeleteUpstreamCheck(c *gin.Context) {
+	if err := h.upstreamSvc.Delete(c.Param("id")); err != nil {
+		upstreamCheckError(c, err)
+		return
+	}
+	response.Success(c, nil)
 }

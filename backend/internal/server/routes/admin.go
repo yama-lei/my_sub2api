@@ -377,7 +377,12 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 	{
 		upstreamChecks.GET("", h.Admin.AccountQuality.ListUpstreamChecks)
 		upstreamChecks.POST("", h.Admin.AccountQuality.StartUpstreamCheck)
+		upstreamChecks.POST("/models", h.Admin.AccountQuality.ListUpstreamCheckModels)
 		upstreamChecks.GET("/:id", h.Admin.AccountQuality.GetUpstreamCheck)
+		upstreamChecks.DELETE("/:id", h.Admin.AccountQuality.DeleteUpstreamCheck)
+		upstreamChecks.POST("/:id/save", h.Admin.AccountQuality.SaveUpstreamCheck)
+		upstreamChecks.POST("/:id/rerun", h.Admin.AccountQuality.RerunUpstreamCheck)
+		upstreamChecks.POST("/:id/cancel", h.Admin.AccountQuality.CancelUpstreamCheck)
 	}
 	accounts := admin.Group("/accounts")
 	{

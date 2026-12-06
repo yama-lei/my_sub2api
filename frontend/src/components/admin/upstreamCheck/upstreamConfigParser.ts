@@ -7,15 +7,20 @@
  * so one paste can hold several configurations. Nothing here is sent anywhere.
  */
 
+/** Where a key came from: Claude Code settings, OpenAI/Codex config, or neither. */
+export type UpstreamConfigSource = 'anthropic' | 'openai' | 'generic'
+
 export interface UpstreamConfigCandidate {
   base_url: string
   api_key: string
   model: string
+  source: UpstreamConfigSource
 }
 
 interface Hit {
   index: number
   value: string
+  source?: UpstreamConfigSource
 }
 
 const URL_KEYS = new Set([
@@ -40,6 +45,12 @@ const KEY_KEYS = new Set([
 ])
 
 const MODEL_KEYS = new Set(['model', 'anthropic_model', 'openai_model'])
+
+const sourceOf = (name: string): UpstreamConfigSource => {
+  if (name.startsWith('anthropic_')) return 'anthropic'
+  if (name.startsWith('openai_') || name === 'experimental_bearer_token') return 'openai'
+  return 'generic'
+}
 
 // key: value / key = value / "key": "value" / export KEY="value", with optional quotes.
 const ASSIGNMENT = /["']?([A-Za-z_][A-Za-z0-9_-]*)["']?\s*[:=]\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s"',}\]]+))/g
@@ -86,7 +97,7 @@ export function parseUpstreamConfig(text: string): UpstreamConfigCandidate[] {
     if (URL_KEYS.has(name) && isHttpUrl(value)) {
       urls.push({ index, value: cleanUrl(value) })
     } else if (KEY_KEYS.has(name) && isPlausibleKey(value)) {
-      keys.push({ index, value })
+      keys.push({ index, value, source: sourceOf(name) })
     } else if (MODEL_KEYS.has(name) && /^[A-Za-z0-9._:/-]+$/.test(value)) {
       models.push({ index, value })
     }
@@ -104,29 +115,30 @@ export function parseUpstreamConfig(text: string): UpstreamConfigCandidate[] {
 
   const out: UpstreamConfigCandidate[] = []
   const seen = new Set<string>()
-  const add = (base_url: string, api_key: string, model: string) => {
-    const id = `${base_url}\u0000${api_key}`
+  const add = (base_url: string, api_key: string, model: string, source: UpstreamConfigSource) => {
+    // "https://x" and "https://x/v1" reach the same API: the gateway adds /v1.
+    const id = `${base_url.replace(/\/v1$/, '')}\u0000${api_key}`
     if (seen.has(id)) return
     seen.add(id)
-    out.push({ base_url, api_key, model })
+    out.push({ base_url, api_key, model, source })
   }
 
   for (const key of keys) {
     const url = nearest(urls, key.index)
     const model = nearest(models, key.index)
-    add(url?.value ?? '', key.value, model?.value ?? '')
+    add(url?.value ?? '', key.value, model?.value ?? '', key.source ?? 'generic')
   }
 
   // A URL with no key anywhere is still useful: the user can add the key.
   if (keys.length === 0 && urls.length > 0) {
     const model = models[0]?.value ?? ''
-    add(urls[0].value, '', model)
+    add(urls[0].value, '', model, 'generic')
   }
 
   return out
 }
 
-/** First four and last four characters, for display. Never the whole key. */
+/** First three and last four characters, for display. Never the whole key. */
 export function maskUpstreamKey(key: string): string {
   const k = key.trim()
   if (k.length <= 8) return k ? '****' : ''
