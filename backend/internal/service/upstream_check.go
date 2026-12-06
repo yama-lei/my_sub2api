@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"go.uber.org/zap"
@@ -34,6 +35,7 @@ const (
 	upstreamCheckMaxJobs    = 50
 	upstreamCheckMaxRunning = 3
 	upstreamCheckTimeout    = 2 * time.Hour
+	upstreamCheckMaxNameLen = 100
 )
 
 // ErrUpstreamCheckBusy is returned when too many upstream checks are running.
@@ -41,6 +43,9 @@ var ErrUpstreamCheckBusy = errors.New("too many upstream checks are running; wai
 
 // UpstreamCheckInput starts an upstream check.
 type UpstreamCheckInput struct {
+	// Name is a label for the check shown in the job list; it is also the
+	// default account name when the check is saved.
+	Name          string   `json:"name"`
 	BaseURL       string   `json:"base_url"`
 	APIKey        string   `json:"api_key"`
 	Model         string   `json:"model"`
@@ -70,6 +75,7 @@ type UpstreamCheckStep struct {
 // UpstreamCheckJob is the API view of a check. It never holds the key.
 type UpstreamCheckJob struct {
 	ID         string               `json:"id"`
+	Name       string               `json:"name,omitempty"`
 	Status     string               `json:"status"`
 	BaseURL    string               `json:"base_url"`
 	KeyHint    string               `json:"key_hint"`
@@ -120,6 +126,7 @@ func normalizeUpstreamCheckModules(modules []string) []string {
 }
 
 func validateUpstreamCheckInput(in *UpstreamCheckInput) error {
+	in.Name = strings.TrimSpace(in.Name)
 	in.BaseURL = strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
 	in.APIKey = strings.TrimSpace(in.APIKey)
 	in.Model = strings.TrimSpace(in.Model)
@@ -128,6 +135,9 @@ func validateUpstreamCheckInput(in *UpstreamCheckInput) error {
 	u, err := url.Parse(in.BaseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return errors.New("base_url must be an http(s) URL")
+	}
+	if utf8.RuneCountInString(in.Name) > upstreamCheckMaxNameLen {
+		return fmt.Errorf("name must be %d characters or fewer", upstreamCheckMaxNameLen)
 	}
 	if in.APIKey == "" {
 		return errors.New("api_key is required")
@@ -186,6 +196,7 @@ func (s *UpstreamCheckService) Start(ctx context.Context, in UpstreamCheckInput)
 
 	job := &UpstreamCheckJob{
 		ID:        uuid.NewString(),
+		Name:      in.Name,
 		Status:    UpstreamCheckStatusRunning,
 		BaseURL:   in.BaseURL,
 		KeyHint:   upstreamKeyHint(in.APIKey),
@@ -242,6 +253,9 @@ func (s *UpstreamCheckService) saveAccount(ctx context.Context, in UpstreamCheck
 		groupIDs = append(groupIDs, group.ID)
 	}
 	name := strings.TrimSpace(in.AccountName)
+	if name == "" {
+		name = in.Name
+	}
 	if name == "" {
 		if u, err := url.Parse(in.BaseURL); err == nil {
 			name = u.Host

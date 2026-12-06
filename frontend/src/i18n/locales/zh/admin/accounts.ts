@@ -2056,6 +2056,18 @@ export default {
     upstreamCheck: {
       title: '上游检测',
       description: '输入上游的地址和 Key，依次运行 ModelTrace、提示词注入、智力检测。不保存时 Key 只在内存里用完即弃，不写日志也不入库。',
+      name: '名称',
+      namePlaceholder: '可不填，例如：主力中转',
+      paste: {
+        label: '粘贴配置自动识别',
+        placeholder: '粘贴 export ANTHROPIC_BASE_URL=…、settings.json、config.toml，或任何含 URL 和 Key 的文本',
+        hint: '自动识别地址、Key 和模型。粘贴后立即填入表单；一次粘贴多份配置时，下方会列出全部，可逐个改名后使用。',
+        parse: '识别',
+        use: '使用',
+        found: '识别到 {n} 组配置，已填入第一组。',
+        none: '没有识别到地址或 Key',
+        clear: '清空列表'
+      },
       baseUrl: '上游地址（Base URL）',
       apiKey: 'API Key',
       apiKeyHint: '检测开始后页面会清空 Key。',

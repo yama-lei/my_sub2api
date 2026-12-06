@@ -46,3 +46,15 @@ func TestUpstreamCheckPruneKeepsRunning(t *testing.T) {
 	require.Contains(t, s.jobs, "old-running")
 	require.NotContains(t, s.jobs, "old-done")
 }
+
+func TestValidateUpstreamCheckInputName(t *testing.T) {
+	in := UpstreamCheckInput{Name: "  main relay  ", BaseURL: "https://example.com", APIKey: "sk-test-123456789", Model: "m", Modules: []string{"inject"}}
+	require.NoError(t, validateUpstreamCheckInput(&in))
+	require.Equal(t, "main relay", in.Name)
+
+	long := UpstreamCheckInput{Name: strings.Repeat("名", 101), BaseURL: "https://example.com", APIKey: "k", Model: "m", Modules: []string{"inject"}}
+	require.Error(t, validateUpstreamCheckInput(&long))
+
+	ok := UpstreamCheckInput{Name: strings.Repeat("名", 100), BaseURL: "https://example.com", APIKey: "k", Model: "m", Modules: []string{"inject"}}
+	require.NoError(t, validateUpstreamCheckInput(&ok))
+}

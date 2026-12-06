@@ -8,6 +8,44 @@
           <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.upstreamCheck.description') }}</p>
         </div>
 
+        <div class="space-y-2 rounded border border-dashed border-gray-300 p-3 dark:border-dark-600" data-testid="uc-paste">
+          <label class="input-label mb-0">{{ t('admin.upstreamCheck.paste.label') }}</label>
+          <textarea
+            v-model="pasteText"
+            rows="3"
+            class="input font-mono text-xs"
+            spellcheck="false"
+            :placeholder="t('admin.upstreamCheck.paste.placeholder')"
+            data-testid="uc-paste-input"
+            @paste="onPaste"
+          />
+          <div class="flex items-start justify-between gap-2">
+            <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.upstreamCheck.paste.hint') }}</p>
+            <button type="button" class="btn btn-secondary btn-sm shrink-0" :disabled="!pasteText.trim()" @click="applyPaste(pasteText)">
+              {{ t('admin.upstreamCheck.paste.parse') }}
+            </button>
+          </div>
+          <div v-if="candidates.length" class="space-y-1.5 border-t border-gray-100 pt-2 dark:border-dark-700" data-testid="uc-candidates">
+            <div v-for="(c, i) in candidates" :key="i" class="flex flex-wrap items-center gap-2 text-xs">
+              <input v-model.trim="c.name" type="text" class="input w-36 py-1 text-xs" :placeholder="hostOf(c.base_url) || '-'" />
+              <span class="min-w-0 truncate font-mono text-gray-700 dark:text-gray-300">{{ c.base_url || '-' }}</span>
+              <span class="font-mono text-gray-400">{{ maskUpstreamKey(c.api_key) || '-' }}</span>
+              <span v-if="c.model" class="text-gray-500 dark:text-gray-400">· {{ c.model }}</span>
+              <button type="button" class="btn btn-secondary btn-sm ml-auto" @click="useCandidate(c)">
+                {{ t('admin.upstreamCheck.paste.use') }}
+              </button>
+            </div>
+            <button type="button" class="text-xs text-gray-500 hover:underline dark:text-gray-400" @click="candidates = []">
+              {{ t('admin.upstreamCheck.paste.clear') }}
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label class="input-label">{{ t('admin.upstreamCheck.name') }}</label>
+          <input v-model.trim="form.name" type="text" class="input" :placeholder="t('admin.upstreamCheck.namePlaceholder')" data-testid="uc-name" />
+        </div>
+
         <div>
           <label class="input-label">{{ t('admin.upstreamCheck.baseUrl') }}</label>
           <input v-model.trim="form.base_url" type="url" class="input" placeholder="https://example.com/v1" required data-testid="uc-base-url" />
@@ -127,6 +165,7 @@
             <span class="rounded px-1.5 py-0.5 text-xs font-medium" :class="statusClass(job.status)">
               {{ t(`admin.upstreamCheck.status.${job.status}`, job.status) }}
             </span>
+            <span v-if="job.name" class="font-medium text-gray-900 dark:text-white">{{ job.name }}</span>
             <span class="font-mono text-gray-900 dark:text-white">{{ job.base_url }}</span>
             <span class="font-mono text-xs text-gray-400">{{ job.key_hint }}</span>
             <span class="text-gray-500 dark:text-gray-400">· {{ job.model }}</span>
@@ -203,6 +242,11 @@ import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import type { AccountQualityEvent } from '@/api/admin/accounts'
 import type { UpstreamCheckInput, UpstreamCheckJob, UpstreamCheckModule } from '@/api/admin/upstreamChecks'
+import {
+  maskUpstreamKey,
+  parseUpstreamConfig,
+  type UpstreamConfigCandidate
+} from '@/components/account/upstreamConfigParser'
 import type { AdminGroup, Proxy } from '@/types'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
@@ -220,12 +264,18 @@ const POLL_MS = 5000
 const { t } = useI18n()
 const appStore = useAppStore()
 
-interface FormState extends Required<Omit<UpstreamCheckInput, 'proxy_id' | 'expected_model'>> {
+interface FormState extends Required<Omit<UpstreamCheckInput, 'proxy_id' | 'expected_model' | 'name'>> {
+  name: string
   expected_model: string
   proxy_id: number | null
 }
 
+interface CandidateRow extends UpstreamConfigCandidate {
+  name: string
+}
+
 const form = reactive<FormState>({
+  name: '',
   base_url: '',
   api_key: '',
   model: '',
@@ -246,6 +296,8 @@ const proxies = ref<Proxy[]>([])
 const groups = ref<AdminGroup[]>([])
 const jobs = ref<UpstreamCheckJob[]>([])
 const submitting = ref(false)
+const pasteText = ref('')
+const candidates = ref<CandidateRow[]>([])
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 
 const canSubmit = computed(
@@ -266,11 +318,42 @@ const hostOf = (raw: string) => {
   }
 }
 
+// Fills the form from one detected configuration; the name is the candidate's label.
+const useCandidate = (c: CandidateRow) => {
+  form.base_url = c.base_url
+  if (c.api_key) form.api_key = c.api_key
+  if (c.model) form.model = c.model
+  form.name = c.name || hostOf(c.base_url)
+}
+
+const applyPaste = (text: string) => {
+  const found = parseUpstreamConfig(text)
+  pasteText.value = ''
+  if (!found.length) {
+    candidates.value = []
+    appStore.showError(t('admin.upstreamCheck.paste.none'))
+    return
+  }
+  candidates.value = found.map(c => ({ ...c, name: hostOf(c.base_url) }))
+  useCandidate(candidates.value[0])
+  if (found.length > 1) appStore.showSuccess(t('admin.upstreamCheck.paste.found', { n: found.length }))
+}
+
+// Pasting goes straight to detection. If nothing is recognised, the text is
+// left to paste normally so the user can see it and fix it by hand.
+const onPaste = (event: ClipboardEvent) => {
+  const text = event.clipboardData?.getData('text') ?? ''
+  if (!parseUpstreamConfig(text).length) return
+  event.preventDefault()
+  applyPaste(text)
+}
+
 const submit = async () => {
   if (!canSubmit.value) return
   submitting.value = true
   try {
     const input: UpstreamCheckInput = {
+      name: form.name,
       base_url: form.base_url,
       api_key: form.api_key,
       model: form.model,
@@ -291,6 +374,7 @@ const submit = async () => {
     const job = await adminAPI.upstreamChecks.start(input)
     // The key is not kept in the page once the check has started.
     form.api_key = ''
+    candidates.value = []
     jobs.value = [job, ...jobs.value.filter(j => j.id !== job.id)]
     appStore.showSuccess(t('admin.upstreamCheck.started'))
     if (form.save && form.new_group_name) void loadGroups()

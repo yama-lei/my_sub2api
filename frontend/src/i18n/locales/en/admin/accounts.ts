@@ -2085,6 +2085,18 @@ export default {
     upstreamCheck: {
       title: 'Upstream check',
       description: 'Enter an upstream base URL and key to run ModelTrace, the prompt injection check and the IQ check in turn. Unless you save it, the key stays in memory for this run only and is never logged or stored.',
+      name: 'Name',
+      namePlaceholder: 'Optional, e.g. main relay',
+      paste: {
+        label: 'Paste config to fill in',
+        placeholder: 'Paste export ANTHROPIC_BASE_URL=…, settings.json, config.toml, or any text with a URL and key',
+        hint: 'Finds the URL, key and model. Pasting fills the form at once; several configs in one paste are listed below.',
+        parse: 'Detect',
+        use: 'Use',
+        found: 'Found {n} configs; the first one is filled in.',
+        none: 'No URL or key found in the pasted text',
+        clear: 'Clear list'
+      },
       baseUrl: 'Base URL',
       apiKey: 'API key',
       apiKeyHint: 'The page clears the key once the check starts.',

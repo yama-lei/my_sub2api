@@ -8,6 +8,7 @@ import type { AccountQualityEvent } from './accounts'
 export type UpstreamCheckModule = 'modeltrace' | 'inject' | 'iq'
 
 export interface UpstreamCheckInput {
+  name?: string
   base_url: string
   api_key: string
   model: string
@@ -33,6 +34,7 @@ export interface UpstreamCheckStep {
 
 export interface UpstreamCheckJob {
   id: string
+  name?: string
   status: 'running' | 'done' | 'failed'
   base_url: string
   key_hint: string
