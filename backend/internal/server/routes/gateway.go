@@ -184,6 +184,8 @@ func RegisterGatewayRoutes(
 	gateway.Use(endpointNorm)
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
+	gateway.GET("/sub2api/group", h.Gateway.KeyGroup(apiKeyService))
+	gateway.PUT("/sub2api/group", h.Gateway.UpdateKeyGroup(apiKeyService))
 	gateway.GET("/sub2api/groups", h.Gateway.AvailableGroups(apiKeyService))
 	gateway.GET("/sub2api/groups/:id/models", h.Gateway.GroupModels(apiKeyService))
 	gateway.Use(groupModelAllowlist)

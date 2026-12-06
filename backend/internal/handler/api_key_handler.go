@@ -360,9 +360,10 @@ func (h *APIKeyHandler) GetUserGroupRates(c *gin.Context) {
 
 // ConnectKeyRequest configures idempotent API key provisioning for an App Connect OAuth client.
 type ConnectKeyRequest struct {
-	AppName string `json:"app_name"`
-	GroupID *int64 `json:"group_id"`
-	Rotate  bool   `json:"rotate"`
+	AppName     string `json:"app_name"`
+	GroupID     *int64 `json:"group_id"`
+	Rotate      bool   `json:"rotate"`
+	UpdateGroup bool   `json:"update_group"`
 }
 
 // ProvisionConnectKey creates or reuses an active inference API key for the authenticated
@@ -456,12 +457,14 @@ func (h *APIKeyHandler) ProvisionConnectKey(defaultGroupFn func(clientID, client
 			groupPlatform = selectedGroup.Platform
 		}
 
-		// Reuse an existing active, non-expired key with the same app name in the target group.
+		// Reuse an existing active, non-expired key with the same app name.
+		// Keeping one key per app name avoids spawning duplicate keys when groups change:
+		// if update_group is true (or the key has no group yet), rebind it in place; otherwise
+		// preserve the key's existing bound group (respecting user-selected groups across re-logins).
 		if !req.Rotate {
 			now := time.Now().UTC()
 			if existing, _, listErr := h.apiKeyService.List(ctx, subject.UserID, pagination.PaginationParams{Page: 1, PageSize: 50, SortBy: "created_at", SortOrder: "desc"}, service.APIKeyListFilters{
-				Status:  service.StatusAPIKeyActive,
-				GroupID: groupID,
+				Status: service.StatusAPIKeyActive,
 			}); listErr == nil {
 				for i := range existing {
 					k := &existing[i]
@@ -471,16 +474,39 @@ func (h *APIKeyHandler) ProvisionConnectKey(defaultGroupFn func(clientID, client
 					if k.ExpiresAt != nil && !now.Before(*k.ExpiresAt) {
 						continue
 					}
-					if (groupID == nil && k.GroupID != nil) || (groupID != nil && (k.GroupID == nil || *k.GroupID != *groupID)) {
-						continue
+					effectiveGroupID := k.GroupID
+					effectiveGroupName := ""
+					effectiveGroupPlatform := ""
+					updated := false
+					shouldRebind := groupID != nil && (k.GroupID == nil || (req.UpdateGroup && req.GroupID != nil && *k.GroupID != *groupID))
+					if shouldRebind {
+						if _, updErr := h.apiKeyService.Update(ctx, k.ID, subject.UserID, service.UpdateAPIKeyRequest{
+							GroupID: groupID,
+						}); updErr != nil {
+							response.ErrorFrom(c, updErr)
+							return
+						}
+						effectiveGroupID = groupID
+						effectiveGroupName = groupName
+						effectiveGroupPlatform = groupPlatform
+						updated = true
+					} else if effectiveGroupID != nil {
+						if bound := findByID(*effectiveGroupID); bound != nil {
+							effectiveGroupName = bound.Name
+							effectiveGroupPlatform = bound.Platform
+						} else if k.Group != nil {
+							effectiveGroupName = k.Group.Name
+							effectiveGroupPlatform = k.Group.Platform
+						}
 					}
 					response.Success(c, gin.H{
 						"key":            k.Key,
 						"key_id":         k.ID,
-						"group_id":       groupID,
-						"group_name":     groupName,
-						"group_platform": groupPlatform,
+						"group_id":       effectiveGroupID,
+						"group_name":     effectiveGroupName,
+						"group_platform": effectiveGroupPlatform,
 						"created":        false,
+						"updated":        updated,
 					})
 					return
 				}

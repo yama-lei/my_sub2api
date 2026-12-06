@@ -43,6 +43,28 @@ func (r *connectAPIKeyRepo) ListByUserID(_ context.Context, userID int64, _ pagi
 	return out, &pagination.PaginationResult{Total: int64(len(out)), Page: 1, PageSize: 50, Pages: 1}, nil
 }
 
+func (r *connectAPIKeyRepo) GetByID(_ context.Context, id int64) (*service.APIKey, error) {
+	for _, k := range r.created {
+		if k.ID == id {
+			clone := *k
+			return &clone, nil
+		}
+	}
+	return nil, service.ErrAPIKeyNotFound
+}
+
+func (r *connectAPIKeyRepo) Update(_ context.Context, key *service.APIKey, fields service.APIKeyUpdateFields) error {
+	for _, k := range r.created {
+		if k.ID == key.ID {
+			if fields.GroupID {
+				k.GroupID = key.GroupID
+			}
+			return nil
+		}
+	}
+	return service.ErrAPIKeyNotFound
+}
+
 type connectGroupRepo struct {
 	service.GroupRepository
 	groups []service.Group
@@ -210,11 +232,35 @@ func TestAppConnectOAuthFlowSilentReauthKeyReuseAndIsolation(t *testing.T) {
 	var keyResp2 struct {
 		Data struct {
 			Key     string `json:"key"`
+			GroupID int64  `json:"group_id"`
 			Created bool   `json:"created"`
+			Updated bool   `json:"updated"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(secondKey.body, &keyResp2))
 	require.False(t, keyResp2.Data.Created)
+	require.False(t, keyResp2.Data.Updated)
+	require.Equal(t, int64(20), keyResp2.Data.GroupID)
+	require.Equal(t, keyResp.Data.Key, keyResp2.Data.Key)
+	require.Len(t, repo.created, 1)
+
+	// Re-login with a different default group_id and update_group=false preserves the key's existing group.
+	preserved := f.json(t, http.MethodPost, "/api/v1/connect/key", tok.AccessToken, map[string]any{"app_name": "Gense", "group_id": 10})
+	require.Equal(t, http.StatusOK, preserved.status, string(preserved.body))
+	require.NoError(t, json.Unmarshal(preserved.body, &keyResp2))
+	require.False(t, keyResp2.Data.Created)
+	require.False(t, keyResp2.Data.Updated)
+	require.Equal(t, int64(20), keyResp2.Data.GroupID)
+	require.Equal(t, keyResp.Data.Key, keyResp2.Data.Key)
+	require.Len(t, repo.created, 1)
+
+	// With update_group=true, rebinds the same key in place to group 10 without creating a duplicate key.
+	rebound := f.json(t, http.MethodPost, "/api/v1/connect/key", tok.AccessToken, map[string]any{"app_name": "Gense", "group_id": 10, "update_group": true})
+	require.Equal(t, http.StatusOK, rebound.status, string(rebound.body))
+	require.NoError(t, json.Unmarshal(rebound.body, &keyResp2))
+	require.False(t, keyResp2.Data.Created)
+	require.True(t, keyResp2.Data.Updated)
+	require.Equal(t, int64(10), keyResp2.Data.GroupID)
 	require.Equal(t, keyResp.Data.Key, keyResp2.Data.Key)
 	require.Len(t, repo.created, 1)
 
