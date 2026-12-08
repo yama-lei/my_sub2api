@@ -397,17 +397,23 @@ func (s *QoderService) CurrentAccount(ctx context.Context, account *Account, for
 	return fresh, nil
 }
 func (s *QoderService) Models(ctx context.Context, account *Account) ([]qoder.Model, error) {
+	return s.ModelsWithRefresh(ctx, account, false)
+}
+
+func (s *QoderService) ModelsWithRefresh(ctx context.Context, account *Account, force bool) ([]qoder.Model, error) {
 	fresh, err := s.CurrentAccount(ctx, account, false)
 	if err != nil {
 		return nil, err
 	}
 	digest := sha256.Sum256([]byte(fresh.GetCredential("access_token")))
 	key := fmt.Sprintf("%d:%s", fresh.ID, hex.EncodeToString(digest[:8]))
-	s.mu.Lock()
-	cached, ok := s.models[key]
-	s.mu.Unlock()
-	if ok && time.Now().Before(cached.expires) {
-		return append([]qoder.Model(nil), cached.models...), nil
+	if !force {
+		s.mu.Lock()
+		cached, ok := s.models[key]
+		s.mu.Unlock()
+		if ok && time.Now().Before(cached.expires) {
+			return append([]qoder.Model(nil), cached.models...), nil
+		}
 	}
 	client, err := s.client(ctx, fresh.ProxyID)
 	if err != nil {

@@ -805,7 +805,7 @@ func (s *AccountTestService) fetchUpstreamModelListRequest(ctx context.Context, 
 		if s.qoderService == nil {
 			return nil, nil, nil, newUpstreamModelSyncConfigError("未配置 Qoder 模型服务", nil)
 		}
-		models, err := s.qoderService.Models(ctx, account)
+		models, err := s.qoderService.ModelsWithRefresh(ctx, account, true)
 		if err != nil {
 			return nil, nil, nil, err
 		}

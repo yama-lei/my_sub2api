@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -187,5 +188,176 @@ func TestQoderToolHistoryHasExplicitEmptyContent(t *testing.T) {
 		if toolResult["content"] != "23 摄氏度" {
 			t.Fatal("工具结果被改写")
 		}
+	}
+}
+
+func TestQoderModelsMergesAppAndChatScenes(t *testing.T) {
+	client := &Client{GatewayURL: Gateway, HTTP: testDoer(func(req *http.Request) (*http.Response, error) {
+		if req.Header.Get("Cosy-Version") != ClientVersion || req.Header.Get("Cosy-Clienttype") != "10" || req.Header.Get("Cosy-Scene") != "app" {
+			t.Fatalf("unexpected cosy headers: %v", req.Header)
+		}
+		payload := `{"app":[{"key":"fast","display_name":"Fast","enable":true},{"key":"mmodel","display_name":"MiniMax-M4","enable":true}],"chat":[{"key":"mmodel","display_name":"MiniMax-M3","enable":true},{"key":"performance","display_name":"Performance","enable":true}]}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload))}, nil
+	})}
+	models, err := client.Models(context.Background(), Credentials{AccessToken: "tok", UserID: "uid", MachineID: "mid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 3 || models[0].ID() != "fast" || models[1].ID() != "minimax-m4" || models[2].ID() != "performance" {
+		t.Fatalf("unexpected merged scene models: %+v", models)
+	}
+}
+
+func TestQoderPrepareChatBuildsClientProtocolFields(t *testing.T) {
+	model := Model{
+		Key:            "kmodel_latest",
+		DisplayName:    "Kimi-K3.1-Pro",
+		Format:         "openai",
+		Source:         "system",
+		Enabled:        true,
+		Vision:         true,
+		Reasoning:      true,
+		MaxInputTokens: 180000,
+		ThinkingConfig: map[string]any{
+			"disabled": map[string]any{},
+			"enabled": map[string]any{
+				"efforts": map[string]any{
+					"low":  map[string]any{},
+					"high": map[string]any{"is_default": true},
+					"max":  map[string]any{},
+				},
+			},
+		},
+		ContextConfig: map[string]any{
+			"200K": map[string]any{"token_count": float64(200000), "is_default": true},
+			"1M":   map[string]any{"token_count": float64(1000000)},
+		},
+	}
+	raw := []byte(`{
+		"messages": [
+			{"role":"system","content":"You are Claude Code, Anthropic's official CLI for Claude.\nYou are Kimi Code, an interactive agent.\nYou are ZCode, an interactive agent.\nYou are an AI agent powered by DeepSeek Harness.\nYou are Qoder, an official agent."},
+			{"role":"assistant","content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"read","arguments":"{}"}}]},
+			{"role":"tool","tool_call_id":"c1","content":"ok"},
+			{"role":"user","content":"hello"}
+		],
+		"reasoning_effort": "medium"
+	}`)
+	body, err := PrepareChat(raw, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	business, ok := body["business"].(map[string]any)
+	if !ok || business["model_key"] != "kmodel_latest" || business["product"] != "app" {
+		t.Fatalf("unexpected business record: %#v", body["business"])
+	}
+	mc, ok := body["model_config"].(map[string]any)
+	if !ok || mc["key"] != "kmodel_latest" || mc["display_name"] != "Kimi-K3.1-Pro" || mc["is_reasoning"] != true {
+		t.Fatalf("unexpected model_config: %#v", body["model_config"])
+	}
+	params, ok := body["parameters"].(map[string]any)
+	if !ok || params["enable_thinking"] != true || params["reasoning_effort"] != "high" || params["context_length"] != 200000 {
+		t.Fatalf("unexpected parameters: %#v", body["parameters"])
+	}
+	msgs := body["messages"].([]any)
+	sysContent := msgs[0].(map[string]any)["content"].(string)
+	if strings.Contains(sysContent, "You are Claude Code") || strings.Contains(sysContent, "You are Kimi Code") || strings.Contains(sysContent, "You are ZCode,") || strings.Contains(sysContent, "agent powered by") {
+		t.Fatalf("system openers were not sanitized: %s", sysContent)
+	}
+	if !strings.Contains(sysContent, "You are Qoder, an official agent.") {
+		t.Fatalf("Qoder own opener was unexpectedly modified: %s", sysContent)
+	}
+	assistantContent := msgs[1].(map[string]any)["content"]
+	if assistantContent != " " {
+		t.Fatalf("Kimi tool-call assistant content should be single space, got %#v", assistantContent)
+	}
+
+	// 小预算自动关闭 thinking
+	smallRaw := []byte(`{"messages":[{"role":"user","content":"title"}],"max_tokens":128}`)
+	smallBody, err := PrepareChat(smallRaw, model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if smallBody["parameters"].(map[string]any)["enable_thinking"] != false {
+		t.Fatalf("expected thinking disabled for small max_tokens budget: %#v", smallBody["parameters"])
+	}
+}
+
+func TestQoderUnwrapHandlesBOMAndRefinedErrorCodes(t *testing.T) {
+	bomChunk := []byte("\ufeff" + `{"statusCodeValue":200,"body":"\ufeff{\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}"}`)
+	chunk, done, err := Unwrap(bomChunk)
+	if err != nil || !done || chunk == nil {
+		t.Fatalf("BOM chunk failed: chunk=%v done=%v err=%v", chunk, done, err)
+	}
+	_, _, err = Unwrap([]byte(`{"body":"{\"code\":\"112\",\"message\":\"quota exceeded\"}"}`))
+	var limited *RateLimitError
+	if !errors.As(err, &limited) || limited.Code != "112" {
+		t.Fatalf("quota code 112 should map to RateLimitError: %v", err)
+	}
+	_, _, err = Unwrap([]byte(`{"body":"{\"code\":\"105\",\"message\":\"login expired\"}"}`))
+	if !IsUnauthorized(err) {
+		t.Fatalf("code 105 should be unauthorized: %v", err)
+	}
+	_, _, err = Unwrap([]byte(`{"statusCodeValue":406,"body":"Session blocked"}`))
+	var providerErr *Error
+	if !errors.As(err, &providerErr) || providerErr.Status != 400 {
+		t.Fatalf("status 406 should map to 400 content filter error: %v", err)
+	}
+	_, _, err = Unwrap([]byte(`{"statusCodeValue":400,"body":"Error in upstream response"}`))
+	if !errors.As(err, &providerErr) || providerErr.Status != 502 {
+		t.Fatalf("400 upstream error should map to 502 for failover: %v", err)
+	}
+}
+
+func TestQoderChatStreamMarksPromptCacheAndReleasesQueueLease(t *testing.T) {
+	var finishCalled bool
+	var capturedWire map[string]any
+	decode := func(wire string) []byte {
+		standard := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+		var b strings.Builder
+		for _, ch := range wire {
+			if ch == '$' {
+				b.WriteByte('=')
+			} else {
+				b.WriteByte(standard[strings.IndexRune(customAlphabet, ch)])
+			}
+		}
+		s := b.String()
+		a := len(s) / 3
+		if a > 0 {
+			s = s[len(s)-a:] + s[a:len(s)-a] + s[:a]
+		}
+		out, _ := base64.StdEncoding.DecodeString(s)
+		return out
+	}
+	client := &Client{GatewayURL: Gateway, HTTP: testDoer(func(req *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(req.Body)
+		if req.URL.Path == QueueFinishPath {
+			finishCalled = true
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}
+		_ = json.Unmarshal(decode(string(raw)), &capturedWire)
+		sse := `data: {"statusCodeValue":403,"headers":{"Retry-After":["30"]},"body":"{\"code\":\"10605\",\"message\":\"queued\"}"}` + "\n\n"
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(sse))}, nil
+	})}
+	body, err := PrepareChat([]byte(`{"messages":[{"role":"user","content":"hi"}]}`), Model{Key: "mmodel", DisplayName: "MiniMax-M4", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = client.ChatStream(context.Background(), Credentials{AccessToken: "tok", UserID: "uid", MachineID: "mid"}, body, func(map[string]any) error { return nil })
+	var limited *RateLimitError
+	if !errors.As(err, &limited) || limited.Code != "10605" {
+		t.Fatalf("expected 10605 rate limit error, got %v", err)
+	}
+	if !finishCalled {
+		t.Fatal("expected queue finish lease release on 10605")
+	}
+	msgs, _ := capturedWire["messages"].([]any)
+	if len(msgs) != 2 {
+		t.Fatalf("expected system + user wire messages, got %d", len(msgs))
+	}
+	lastUser := msgs[1].(map[string]any)
+	blocks := lastUser["content"].([]any)
+	if blocks[0].(map[string]any)["cache_control"] == nil || lastUser["contents"] == nil {
+		t.Fatalf("expected cache_control and contents on last user turn: %#v", lastUser)
 	}
 }

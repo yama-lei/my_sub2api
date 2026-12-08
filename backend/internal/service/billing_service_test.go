@@ -730,6 +730,55 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 			expectedCacheRead: floatPtr(0.30e-6),
 		},
 		{
+			name:              "kimi k3.1 pro",
+			model:             "kimi-k3.1-pro",
+			expectedInput:     2.00e-6,
+			expectedOutput:    floatPtr(10.00e-6),
+			expectedCacheRead: floatPtr(0.20e-6),
+		},
+		{
+			name:              "kimi k3.1 pro highspeed",
+			model:             "kimi-k3.1-pro-highspeed",
+			expectedInput:     4.00e-6,
+			expectedOutput:    floatPtr(20.00e-6),
+			expectedCacheRead: floatPtr(0.20e-6),
+		},
+		{
+			name:              "kimi k2.8 preview",
+			model:             "kimi-k2.8-preview",
+			expectedInput:     1.00e-6,
+			expectedOutput:    floatPtr(4.00e-6),
+			expectedCacheRead: floatPtr(0.25e-6),
+		},
+		{
+			name:              "qwen 3.8 max",
+			model:             "qwen3.8-max",
+			expectedInput:     2.00e-6,
+			expectedOutput:    floatPtr(6.00e-6),
+			expectedCacheRead: floatPtr(0.20e-6),
+		},
+		{
+			name:              "qwen 3.8 flash",
+			model:             "qwen3.8-flash",
+			expectedInput:     0.15e-6,
+			expectedOutput:    floatPtr(0.47e-6),
+			expectedCacheRead: floatPtr(0.015e-6),
+		},
+		{
+			name:              "qwen 3.7 max",
+			model:             "qwen3.7-max",
+			expectedInput:     2.50e-6,
+			expectedOutput:    floatPtr(7.50e-6),
+			expectedCacheRead: floatPtr(0.25e-6),
+		},
+		{
+			name:              "qwen 3.7 plus",
+			model:             "qwen3.7-plus",
+			expectedInput:     0.40e-6,
+			expectedOutput:    floatPtr(1.60e-6),
+			expectedCacheRead: floatPtr(0.04e-6),
+		},
+		{
 			name:              "kimi k3 path suffix moonshot",
 			model:             "moonshot/kimi-k3",
 			expectedInput:     3e-6,
@@ -795,6 +844,20 @@ func TestGetFallbackPricing_FamilyMatching(t *testing.T) {
 		},
 
 		// ---- MiniMax M 系列 ----
+		{
+			name:              "minimax m4",
+			model:             "minimax-m4",
+			expectedInput:     0.80e-6,
+			expectedOutput:    floatPtr(3.10e-6),
+			expectedCacheRead: floatPtr(0.05e-6),
+		},
+		{
+			name:              "minimax m3.1-flash must precede m3",
+			model:             "minimax-m3.1-flash",
+			expectedInput:     0.15e-6,
+			expectedOutput:    floatPtr(0.60e-6),
+			expectedCacheRead: floatPtr(0.015e-6),
+		},
 		{
 			name:              "minimax m3",
 			model:             "minimax-m3",

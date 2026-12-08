@@ -19,6 +19,8 @@ type qoderResponseBody struct {
 func (b *qoderResponseBody) Close() error                           { b.cancel(); return b.PipeReader.Close() }
 func (s *OpenAIGatewayService) SetQoderService(value *QoderService) { s.qoderService = value }
 
+const qoderResolvedModelHeader = "X-Qoder-Resolved-Model"
+
 // Forward 在共享网关出站点将账号凭证转换为原生请求，再恢复为标准响应。
 func (s *QoderService) Forward(ctx context.Context, account *Account, raw []byte, stream bool) (*http.Response, error) {
 	var request map[string]any
@@ -35,8 +37,15 @@ func (s *QoderService) Forward(ctx context.Context, account *Account, raw []byte
 	}
 	model, err := qoder.ResolveModel(models, modelName)
 	if err != nil {
+		// 缓存未命中新上线模型时强制刷新一次目录再解析。
+		if refreshed, refreshErr := s.ModelsWithRefresh(ctx, account, true); refreshErr == nil {
+			model, err = qoder.ResolveModel(refreshed, modelName)
+		}
+	}
+	if err != nil {
 		return qoderHTTPError(err), nil
 	}
+	resolvedModelID := model.ID()
 	body, err := qoder.PrepareChat(raw, model)
 	if err != nil {
 		return qoderHTTPError(err), nil
@@ -104,7 +113,11 @@ func (s *QoderService) Forward(ctx context.Context, account *Account, raw []byte
 		}
 		result := collector.Completion(modelName)
 		raw, _ := json.Marshal(result)
-		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(raw)), ContentLength: int64(len(raw))}, nil
+		headers := http.Header{"Content-Type": {"application/json"}}
+		if resolvedModelID != "" {
+			headers.Set(qoderResolvedModelHeader, resolvedModelID)
+		}
+		return &http.Response{StatusCode: 200, Header: headers, Body: io.NopCloser(bytes.NewReader(raw)), ContentLength: int64(len(raw))}, nil
 	}
 	callCtx, cancel := context.WithCancel(ctx)
 	reader, writer := io.Pipe()
@@ -146,7 +159,11 @@ func (s *QoderService) Forward(ctx context.Context, account *Account, raw []byte
 		_ = reader.Close()
 		return nil, ctx.Err()
 	}
-	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}, "Cache-Control": {"no-cache"}}, Body: &qoderResponseBody{PipeReader: reader, cancel: cancel}, ContentLength: -1}, nil
+	headers := http.Header{"Content-Type": {"text/event-stream"}, "Cache-Control": {"no-cache"}}
+	if resolvedModelID != "" {
+		headers.Set(qoderResolvedModelHeader, resolvedModelID)
+	}
+	return &http.Response{StatusCode: 200, Header: headers, Body: &qoderResponseBody{PipeReader: reader, cancel: cancel}, ContentLength: -1}, nil
 }
 func qoderHTTPError(err error) *http.Response {
 	status := 502

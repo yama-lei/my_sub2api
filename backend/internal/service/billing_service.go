@@ -909,10 +909,35 @@ func (s *BillingService) initFallbackPricing() {
 	// Kimi K3 国际站 USD 价目：https://platform.kimi.ai/docs/pricing/chat-k3.md
 	// Kimi Code bare aliases（k3 / k3-256k）官方无按 token 价目；复用 API Platform
 	// kimi-k3 档位作代理计费 fallback（同 kimi-for-coding 对 K2.6 的处理口径）。
+	// Kimi K3.1 Pro 官方国际站 USD 价目（https://platform.kimi.ai）：
+	// 标准版 $2.00/$10.00（缓存读 $0.20，缓存写 5m $2.00 / 1h $4.00）；
+	// Highspeed 版 $4.00/$20.00（缓存读 $0.20，缓存写 $4.00）。
+	s.fallbackPrices["kimi-k3.1-pro-highspeed"] = &ModelPricing{
+		InputPricePerToken:         4e-6,    // $4.00 per MTok
+		OutputPricePerToken:        20e-6,   // $20.00 per MTok
+		CacheCreationPricePerToken: 4e-6,    // $4.00 per MTok
+		CacheReadPricePerToken:     0.20e-6, // $0.20 per MTok
+		SupportsCacheBreakdown:     false,
+	}
+	s.fallbackPrices["kimi-k3.1-pro"] = &ModelPricing{
+		InputPricePerToken:         2e-6,    // $2.00 per MTok
+		OutputPricePerToken:        10e-6,   // $10.00 per MTok
+		CacheCreationPricePerToken: 2e-6,    // $2.00 per MTok (5m)
+		CacheCreation5mPrice:       2e-6,    // $2.00 per MTok
+		CacheCreation1hPrice:       4e-6,    // $4.00 per MTok
+		CacheReadPricePerToken:     0.20e-6, // $0.20 per MTok
+		SupportsCacheBreakdown:     true,
+	}
 	s.fallbackPrices["kimi-k3"] = &ModelPricing{
 		InputPricePerToken:     3e-6,    // $3.00 per MTok (cache miss)
 		OutputPricePerToken:    15e-6,   // $15.00 per MTok
 		CacheReadPricePerToken: 0.30e-6, // $0.30 per MTok (cache hit)
+		SupportsCacheBreakdown: false,
+	}
+	s.fallbackPrices["kimi-k2.8-preview"] = &ModelPricing{
+		InputPricePerToken:     1e-6,    // $1.00 per MTok
+		OutputPricePerToken:    4e-6,    // $4.00 per MTok
+		CacheReadPricePerToken: 0.25e-6, // $0.25 per MTok
 		SupportsCacheBreakdown: false,
 	}
 	s.fallbackPrices["kimi-k2.6"] = &ModelPricing{
@@ -949,13 +974,58 @@ func (s *BillingService) initFallbackPricing() {
 
 	// ---- MiniMax M 系列 ----
 	// Source: https://platform.minimax.io/docs/guides/pricing-paygo
+	// MiniMax-M4：$0.80 input / $3.10 output / $0.05 cached input per MTok。
+	// MiniMax-M3.1-Flash：$0.15 input / $0.60 output / $0.015 cached input per MTok。
 	// 注意：MiniMax M3 在 >512K context 时价格翻倍，本兜底采用 ≤512K 标准 tier（保守口径，对用户有利）。
 	// 如需支持长上下文 multiplier，可后续参考 GPT-5.4 模式扩展 LongContextXxx 字段。
+	s.fallbackPrices["minimax-m4"] = &ModelPricing{
+		InputPricePerToken:     0.80e-6, // $0.80 per MTok
+		OutputPricePerToken:    3.10e-6, // $3.10 per MTok
+		CacheReadPricePerToken: 0.05e-6, // $0.05 per MTok
+		SupportsCacheBreakdown: false,
+	}
+	s.fallbackPrices["minimax-m3.1-flash"] = &ModelPricing{
+		InputPricePerToken:     0.15e-6,  // $0.15 per MTok
+		OutputPricePerToken:    0.60e-6,  // $0.60 per MTok
+		CacheReadPricePerToken: 0.015e-6, // $0.015 per MTok
+		SupportsCacheBreakdown: false,
+	}
 	s.fallbackPrices["minimax-m3"] = &ModelPricing{
 		InputPricePerToken:     0.60e-6, // $0.60 per MTok (≤512K standard tier, 含 50% 永久折扣前原价 $1.20)
 		OutputPricePerToken:    2.40e-6,
 		CacheReadPricePerToken: 0.12e-6,
 		SupportsCacheBreakdown: false,
+	}
+
+	// ---- 阿里云百炼 Qwen 3.8 / 3.7 对话系列（国际站 USD 官方价）----
+	// Source: Alibaba Cloud Model Studio (DashScope International USD pricing)
+	// Context cache hit 按标准输入价 10% 折算。
+	s.fallbackPrices["qwen3.8-max"] = &ModelPricing{
+		InputPricePerToken:     2.00e-6, // $2.00 per MTok
+		OutputPricePerToken:    6.00e-6, // $6.00 per MTok
+		CacheReadPricePerToken: 0.20e-6, // $0.20 per MTok (10%)
+		SupportsCacheBreakdown: false,
+	}
+	s.fallbackPrices["qwen3.8-flash"] = &ModelPricing{
+		InputPricePerToken:     0.15e-6,  // $0.15 per MTok
+		OutputPricePerToken:    0.47e-6,  // $0.47 per MTok
+		CacheReadPricePerToken: 0.015e-6, // $0.015 per MTok (10%)
+		SupportsCacheBreakdown: false,
+	}
+	s.fallbackPrices["qwen3.7-max"] = &ModelPricing{
+		InputPricePerToken:     2.50e-6, // $2.50 per MTok
+		OutputPricePerToken:    7.50e-6, // $7.50 per MTok
+		CacheReadPricePerToken: 0.25e-6, // $0.25 per MTok (10%)
+		SupportsCacheBreakdown: false,
+	}
+	s.fallbackPrices["qwen3.7-plus"] = &ModelPricing{
+		InputPricePerToken:          0.40e-6, // $0.40 per MTok (≤256K)
+		OutputPricePerToken:         1.60e-6, // $1.60 per MTok (≤256K)
+		CacheReadPricePerToken:      0.04e-6, // $0.04 per MTok (10%)
+		SupportsCacheBreakdown:      false,
+		LongContextInputThreshold:   256000, // >256K: $1.20 / $4.80 (3x)
+		LongContextInputMultiplier:  3,
+		LongContextOutputMultiplier: 3,
 	}
 	s.fallbackPrices["minimax-m2.7"] = &ModelPricing{
 		InputPricePerToken:     0.30e-6, // $0.30 per MTok
@@ -1326,18 +1396,27 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["glm-4-32b-0414-128k"]
 	}
 
-	// 月之暗面 Kimi（kimi-k3 / k3 / k3-256k / kimi-k2.6 / kimi-for-coding / kimi-k2.5 / kimi-k2-thinking / kimi-k2）
+	// 月之暗面 Kimi（kimi-k3.1-pro / kimi-k3 / k3 / k3-256k / kimi-k2.8-preview / kimi-k2.6 / kimi-for-coding / kimi-k2.5 / kimi-k2-thinking / kimi-k2）
 	// K2-0905 / K2-0711 官方未保留定价，不进入 fallback。
-	// K3 规则置于 K2 前：API Platform 仅官方 kimi-k3（及 / 路径后缀）；
+	// K3.1 / K3 规则置于 K2 前：API Platform 仅官方 kimi-k3（及 / 路径后缀）；
 	// Code bare aliases 仅精确 k3 / k3-256k 或 /k3|/k3-256k 后缀，避免 kimi-k30 等未知型号误命中。
 	// 注意：kimi-k3[1m] 是 Claude Code 上下文选择语法，不是 Kimi API 模型 ID，不进入 fallback。
 	if strings.Contains(modelLower, "kimi-for-coding") {
 		return s.fallbackPrices["kimi-for-coding"]
 	}
+	if strings.Contains(modelLower, "kimi-k3.1-pro-highspeed") || strings.Contains(modelLower, "kimi-k3-1-pro-highspeed") {
+		return s.fallbackPrices["kimi-k3.1-pro-highspeed"]
+	}
+	if strings.Contains(modelLower, "kimi-k3.1-pro") || strings.Contains(modelLower, "kimi-k3-1-pro") {
+		return s.fallbackPrices["kimi-k3.1-pro"]
+	}
 	if modelLower == "kimi-k3" || strings.HasSuffix(modelLower, "/kimi-k3") ||
 		modelLower == "k3" || modelLower == "k3-256k" ||
 		strings.HasSuffix(modelLower, "/k3") || strings.HasSuffix(modelLower, "/k3-256k") {
 		return s.fallbackPrices["kimi-k3"]
+	}
+	if strings.Contains(modelLower, "kimi-k2.8") || strings.Contains(modelLower, "kimi-k2-8") {
+		return s.fallbackPrices["kimi-k2.8-preview"]
 	}
 	if strings.Contains(modelLower, "kimi-k2.6") || strings.Contains(modelLower, "kimi-k2-6") {
 		return s.fallbackPrices["kimi-k2.6"]
@@ -1352,9 +1431,30 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["kimi-k2"]
 	}
 
-	// MiniMax M 系列（M3 / M2.7 / M2.5 / M2.1 / M2；含 highspeed 变体）
+	// MiniMax M 系列（M4 / M3.1-Flash / M3 / M2.7 / M2.5 / M2.1 / M2；含 highspeed 变体）
+	// M3.1-Flash 必须排在 M3 之前，否则会被 "minimax-m3" 子串抢走导致高估计费。
+	if strings.Contains(modelLower, "minimax-m4") {
+		return s.fallbackPrices["minimax-m4"]
+	}
+	if strings.Contains(modelLower, "minimax-m3.1-flash") || strings.Contains(modelLower, "minimax-m3-1-flash") {
+		return s.fallbackPrices["minimax-m3.1-flash"]
+	}
 	if strings.Contains(modelLower, "minimax-m3") {
 		return s.fallbackPrices["minimax-m3"]
+	}
+
+	// 阿里云百炼 Qwen 3.8 / 3.7 对话系列（白名单精确型号，不匹配未知 qwen-max 等）。
+	if strings.Contains(modelLower, "qwen3.8-max") || strings.Contains(modelLower, "qwen3-8-max") {
+		return s.fallbackPrices["qwen3.8-max"]
+	}
+	if strings.Contains(modelLower, "qwen3.8-flash") || strings.Contains(modelLower, "qwen3-8-flash") {
+		return s.fallbackPrices["qwen3.8-flash"]
+	}
+	if strings.Contains(modelLower, "qwen3.7-max") || strings.Contains(modelLower, "qwen3-7-max") {
+		return s.fallbackPrices["qwen3.7-max"]
+	}
+	if strings.Contains(modelLower, "qwen3.7-plus") || strings.Contains(modelLower, "qwen3-7-plus") {
+		return s.fallbackPrices["qwen3.7-plus"]
 	}
 	if strings.Contains(modelLower, "minimax-m2.7-highspeed") || strings.Contains(modelLower, "minimax-m2-7-highspeed") {
 		return s.fallbackPrices["minimax-m2.7-highspeed"]

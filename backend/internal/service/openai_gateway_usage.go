@@ -231,6 +231,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if input.BillingModelSource == BillingModelSourceRequested && input.OriginalModel != "" {
 		billingModel = input.OriginalModel
 	}
+	qoderResolvedModel := ""
+	if account != nil && account.IsQoder() && result.UpstreamHeaders != nil {
+		qoderResolvedModel = strings.TrimSpace(result.UpstreamHeaders.Get(qoderResolvedModelHeader))
+	}
 	billingModels := usageBillingModelCandidates(
 		billingModel,
 		result.BillingModel,
@@ -238,6 +242,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		input.OriginalModel,
 		result.UpstreamModel,
 		result.Model,
+		qoderResolvedModel,
 	)
 	billingModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, billingModels)
 	serviceTier := ""
