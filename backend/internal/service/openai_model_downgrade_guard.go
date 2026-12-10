@@ -244,6 +244,43 @@ func BumpPoolSessionRerollOnError(c *gin.Context, account *Account) int {
 	return gen
 }
 
+// ObservePoolSessionModelDowngrade rotates the derived upstream session
+// identity after a turn whose final upstream response model differs from the
+// model sent. The early guard only sees the first model-declaring event, which
+// many relays echo from the request; the real model often appears only in the
+// terminal event, after output has reached the client. That turn cannot be
+// saved, but rerolling here makes the client's next turn (which carries the full
+// context) land on a different upstream sub-account instead of staying sticky
+// on the downgrading one.
+func ObservePoolSessionModelDowngrade(c *gin.Context, account *Account, result *OpenAIForwardResult) int {
+	if c == nil || account == nil || result == nil || !account.IsOpenAI() || account.Type != AccountTypeAPIKey {
+		return 0
+	}
+	if account.GetModelDowngradeGuardMode() != ModelDowngradeGuardReroll && !account.IsPoolMode() {
+		return 0
+	}
+	if c.GetBool(poolSessionRerollBlockedContextKey) {
+		return 0
+	}
+	seed := strings.TrimSpace(c.GetString(modelDowngradeSeedContextKey))
+	if seed == "" {
+		return 0
+	}
+	responseModel := strings.TrimSpace(result.UpstreamResponseModel)
+	sentModel := upstreamSentModel(result.Model, result.UpstreamModel)
+	if responseModel == "" || sentModel == "" || upstreamModelsMatchForAudit(sentModel, responseModel) {
+		return 0
+	}
+	gen := bumpModelDowngradeRerollGeneration(account.ID, seed)
+	logger.L().Warn("openai.pool_session_reroll_after_terminal_downgrade",
+		zap.Int64("account_id", account.ID),
+		zap.String("sent_model", sentModel),
+		zap.String("response_model", responseModel),
+		zap.Int("reroll_generation", gen),
+	)
+	return gen
+}
+
 // ObservePoolSessionTTFT tracks consecutive slow turns on a pool-mode OpenAI
 // API-key session and schedules a transparent session reroll for the next turn
 // once the session hits poolSessionSlowTTFTStreakThreshold slow responses in a row.

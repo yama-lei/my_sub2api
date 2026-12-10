@@ -1037,6 +1037,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
 			if openAIForwardSucceededForScheduling(result) {
 				service.ObservePoolSessionTTFT(c, account, result.FirstTokenMs)
+				service.ObservePoolSessionModelDowngrade(c, account, result)
 			}
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), nil)
@@ -1607,6 +1608,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		if result != nil {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), true, result.FirstTokenMs)
 			service.ObservePoolSessionTTFT(c, account, result.FirstTokenMs)
+			service.ObservePoolSessionModelDowngrade(c, account, result)
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, currentRoutingModel, false, result), true, nil)
 		}

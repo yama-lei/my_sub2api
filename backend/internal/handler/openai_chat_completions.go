@@ -422,6 +422,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		if result != nil {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), true, result.FirstTokenMs)
 			service.ObservePoolSessionTTFT(c, account, result.FirstTokenMs)
+			service.ObservePoolSessionModelDowngrade(c, account, result)
 		} else {
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, result), true, nil)
 		}

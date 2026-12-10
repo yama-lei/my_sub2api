@@ -264,3 +264,37 @@ func TestSanitizeOpenAIAPIKeyUserAgent(t *testing.T) {
 	sanitizeOpenAIAPIKeyUserAgent(oauthAcc, h4)
 	require.Equal(t, "Python-urllib/3.13", h4.Get("User-Agent"))
 }
+
+func TestObservePoolSessionModelDowngradeRerollsNextTurn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := newModelDowngradePoolAccount(7311)
+	body := []byte(`{"model":"gpt-6.2-sol","prompt_cache_key":"pck-terminal","input":"hi"}`)
+	newCtx := func() (*gin.Context, *httptest.ResponseRecorder) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Request.Header.Set("session_id", "terminal-sess-1")
+		return c, rec
+	}
+
+	// Matching terminal model: no reroll.
+	c1, _ := newCtx()
+	resolveModelDowngradeReroll(c1, account, body)
+	require.Equal(t, 0, ObservePoolSessionModelDowngrade(c1, account, &OpenAIForwardResult{Model: "gpt-6.2-sol", UpstreamResponseModel: "gpt-6.2-sol"}))
+	// No observed model: no reroll.
+	require.Equal(t, 0, ObservePoolSessionModelDowngrade(c1, account, &OpenAIForwardResult{Model: "gpt-6.2-sol"}))
+
+	// Terminal event reveals a downgrade after output started: next turn rerolls.
+	require.Equal(t, 1, ObservePoolSessionModelDowngrade(c1, account, &OpenAIForwardResult{Model: "gpt-6.2-sol", UpstreamResponseModel: "gpt-5.6-luna"}))
+
+	c2, rec2 := newCtx()
+	reroll := resolveModelDowngradeReroll(c2, account, body)
+	require.True(t, reroll.active())
+	require.Equal(t, PoolSessionRerollReasonModelDowngrade, rec2.Header().Get(HeaderSessionRerollReason))
+	require.NotContains(t, string(reroll.applyBody(body)), "pck-terminal")
+
+	// Stateful chains (previous_response_id) must not be rerolled.
+	c3, _ := newCtx()
+	resolveModelDowngradeReroll(c3, account, []byte(`{"model":"gpt-6.2-sol","previous_response_id":"resp_1","input":"hi"}`))
+	require.Equal(t, 0, ObservePoolSessionModelDowngrade(c3, account, &OpenAIForwardResult{Model: "gpt-6.2-sol", UpstreamResponseModel: "gpt-5.6-luna"}))
+}
