@@ -34,7 +34,7 @@ func executableSQL(content []byte) string {
 }
 
 // TestOllamaCloudMonitorProviderMigration 校验 243 只重建两张监控表的 provider CHECK
-// （238 的 10 项 ∪ {ollama_cloud}，不含 typesafe），不触碰 242 已删除的平台 CHECK，且零 DML。
+// （238 的 10 项 ∪ {qoder, ollama_cloud}，不含 typesafe；qoder 为本 fork 的 244 所加），不触碰 242 已删除的平台 CHECK，且零 DML。
 func TestOllamaCloudMonitorProviderMigration(t *testing.T) {
 	content, err := FS.ReadFile(ollamaCloudMonitorProviderMigrationFile)
 	require.NoError(t, err)
@@ -47,7 +47,7 @@ func TestOllamaCloudMonitorProviderMigration(t *testing.T) {
 
 	require.Equal(t, 2, strings.Count(sql, "ADD CONSTRAINT"), "243 只应重建两个监控表约束")
 	require.Equal(t, 2, strings.Count(sql,
-		"CHECK (provider IN ('openai', 'anthropic', 'gemini', 'grok', 'antigravity', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'ollama_cloud'))"),
+		"CHECK (provider IN ('openai', 'anthropic', 'gemini', 'grok', 'qoder', 'antigravity', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'ollama_cloud'))"),
 		"两张监控表应重建为同一个 provider 集合（不含 typesafe）")
 
 	// 幂等守卫：约束已含 ollama_cloud 时跳过重建。
@@ -56,4 +56,20 @@ func TestOllamaCloudMonitorProviderMigration(t *testing.T) {
 
 	require.NotContains(t, sql, "NOT VALID", "provider CHECK 必须是 validated 约束")
 	require.NotRegexp(t, dmlStatementPattern, sql, "243 不得包含 DML 语句")
+}
+
+// TestChannelMonitorProviderQoderOllamaMigration 校验 256 把两张监控表的 provider CHECK
+// 收敛为 qoder 与 ollama_cloud 的并集：新库里 244 在 243 之后执行会丢掉 ollama_cloud。
+func TestChannelMonitorProviderQoderOllamaMigration(t *testing.T) {
+	content, err := FS.ReadFile("256_channel_monitor_provider_qoder_ollama.sql")
+	require.NoError(t, err)
+	sql := executableSQL(content)
+
+	require.Equal(t, 2, strings.Count(sql, "ADD CONSTRAINT"))
+	require.Equal(t, 2, strings.Count(sql,
+		"CHECK (provider IN ('openai', 'anthropic', 'gemini', 'grok', 'qoder', 'antigravity', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go', 'ollama_cloud'))"))
+	require.Contains(t, sql, "position('qoder' IN def) = 0")
+	require.Contains(t, sql, "position('ollama_cloud' IN def) = 0")
+	require.NotContains(t, sql, "NOT VALID")
+	require.NotRegexp(t, dmlStatementPattern, sql)
 }

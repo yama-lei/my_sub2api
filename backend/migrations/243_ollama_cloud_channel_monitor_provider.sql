@@ -27,7 +27,7 @@ BEGIN
             DROP CONSTRAINT IF EXISTS channel_monitors_provider_check;
         ALTER TABLE channel_monitors
             ADD CONSTRAINT channel_monitors_provider_check
-            CHECK (provider IN ('openai', 'anthropic', 'gemini', 'grok',
+            CHECK (provider IN ('openai', 'anthropic', 'gemini', 'grok', 'qoder',
                                 'antigravity', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go',
                                 'ollama_cloud'));
     END IF;
@@ -44,7 +44,7 @@ BEGIN
             DROP CONSTRAINT IF EXISTS channel_monitor_request_templates_provider_check;
         ALTER TABLE channel_monitor_request_templates
             ADD CONSTRAINT channel_monitor_request_templates_provider_check
-            CHECK (provider IN ('openai', 'anthropic', 'gemini', 'grok',
+            CHECK (provider IN ('openai', 'anthropic', 'gemini', 'grok', 'qoder',
                                 'antigravity', 'kimi', 'zhipu', 'deepseek', 'minimax', 'opencode_go',
                                 'ollama_cloud'));
     END IF;
