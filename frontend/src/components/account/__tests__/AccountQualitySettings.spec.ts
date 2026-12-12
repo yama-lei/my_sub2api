@@ -163,7 +163,6 @@ describe('AccountQualitySettings', () => {
     expect(target).toEqual({
       model_probe_model: 'gpt-6-sol',
       model_probe_interval_minutes: 30,
-      model_probe_samples: 5,
       model_downgrade_reroll_max: 4
     })
   })

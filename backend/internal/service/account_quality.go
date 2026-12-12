@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +23,7 @@ import (
 //     response declared a different model than the one sent;
 //   - account_quality_events kind=downgrade: attempts the model downgrade guard
 //     abandoned before any output (these never reach usage_logs);
-//   - account_quality_events kind=probe: scheduled ModelTrace fingerprint checks
+//   - account_quality_events kind=probe: scheduled Dubias fingerprint checks
 //     that identify the model from its output distribution, which catches
 //     upstreams that also lie about response.model.
 const (
@@ -34,8 +34,8 @@ const (
 	ModelProbeVerdictFail    = "fail"
 	ModelProbeVerdictUnknown = "unknown" // expected model is not in the fingerprint bank
 	ModelProbeVerdictError   = "error"   // no usable output
-	// ModelProbeVerdictInconclusive: ModelTrace refused to attribute the
-	// outputs (outside the library or no dominant candidate).
+	// ModelProbeVerdictInconclusive: Dubias did not produce a calibrated majority for the
+	// outputs.
 	ModelProbeVerdictInconclusive = "inconclusive"
 
 	modelProbeEnabledExtraKey  = "model_probe_enabled"
@@ -50,11 +50,11 @@ const (
 	minModelProbeIntervalMinutes     = 30
 	maxModelProbeIntervalMinutes     = 7 * 24 * 60
 	defaultModelProbeSamples         = 3
-	maxModelProbeSamples             = 5
+	maxModelProbeSamples             = 3
 
 	modelProbeSampleTimeout = 4 * time.Minute
 	modelProbeMaxWorkers    = 3
-	// modelProbeSampleConcurrency matches ModelTrace's default API concurrency.
+	// modelProbeSampleConcurrency matches Dubias's default API concurrency.
 	modelProbeSampleConcurrency = 3
 	accountQualityEventMaxAge   = 30 * 24 * time.Hour
 )
@@ -142,7 +142,7 @@ type AccountQualityMetrics struct {
 	DynamicLoad *AccountDynamicLoadState `json:"dynamic_load,omitempty"`
 }
 
-// ModelProbeConfig is the per-account scheduled ModelTrace check, stored in account.Extra.
+// ModelProbeConfig is the per-account scheduled Dubias check, stored in account.Extra.
 type ModelProbeConfig struct {
 	Enabled         bool   `json:"enabled"`
 	IntervalMinutes int    `json:"interval_minutes"`
@@ -328,7 +328,7 @@ func resolveModelProbeExpected(cfg ModelProbeConfig) string {
 		return ""
 	}
 	for _, known := range modeltrace.KnownModels() {
-		if strings.EqualFold(known, candidate) {
+		if strings.EqualFold(known, candidate) || modelProbeNearEquivalent(known, candidate) {
 			return known
 		}
 	}
@@ -336,7 +336,7 @@ func resolveModelProbeExpected(cfg ModelProbeConfig) string {
 }
 
 // AccountQualityService records quality events, serves metrics and runs the
-// scheduled ModelTrace probes.
+// scheduled Dubias probes.
 type AccountQualityService struct {
 	repo           AccountQualityRepository
 	accountRepo    AccountRepository
@@ -739,13 +739,13 @@ type modelProbeDetail struct {
 	// Usage totals the samples' token usage: the cost of this probe.
 	Usage *AccountProbeUsage `json:"usage,omitempty"`
 
-	// ModelTrace v6 selective decision. The prediction is only trusted when
+	// Dubias attribution. The prediction is only trusted when
 	// Accepted; otherwise RejectReason says why attribution was refused.
 	Accepted              bool    `json:"accepted"`
 	AcceptedModel         string  `json:"accepted_model,omitempty"`
 	RejectReason          string  `json:"reject_reason,omitempty"`
 	RejectReasonZh        string  `json:"reject_reason_zh,omitempty"`
-	UnknownProbability    float64 `json:"unknown_probability"`
+	UnknownProbability    float64 `json:"unknown_probability,omitempty"`
 	RunnerUp              string  `json:"runner_up,omitempty"`
 	RunnerUpProbability   float64 `json:"runner_up_probability,omitempty"`
 	RivalDominanceRatio   float64 `json:"rival_dominance_ratio,omitempty"`
@@ -754,7 +754,7 @@ type modelProbeDetail struct {
 }
 
 // modelProbeNearEquivalents lists models whose fingerprints sit too close for
-// ModelTrace to separate reliably. Attributing one to the other is not
+// Dubias to separate reliably. Attributing one to the other is not
 // evidence of substitution, so it counts as a match in either direction.
 var modelProbeNearEquivalents = [][]string{
 	{"gpt-6.1-sol", "gpt-6-astra"},
@@ -778,7 +778,7 @@ func modelProbeNearEquivalent(a, b string) bool {
 }
 
 // NormalizeProbeVerdict re-applies the near-equivalent-model rule to a stored
-// ModelTrace event, so records written before the rule existed read as pass.
+// Dubias event, so records written before the rule existed read as pass.
 func (e *AccountQualityEvent) NormalizeProbeVerdict() {
 	if e == nil || e.Kind != AccountQualityEventProbe || e.Verdict != ModelProbeVerdictFail || len(e.Detail) == 0 {
 		return
@@ -796,24 +796,26 @@ func (e *AccountQualityEvent) NormalizeProbeVerdict() {
 	}
 }
 
-// modelProbeVerdict maps a v6 analysis onto a probe verdict. Only an accepted
-// attribution is conclusive: accepted as the expected model passes, accepted as
-// another model fails, and a refused attribution (outside the library or not
-// dominant enough) is inconclusive so noisy samples never flag an account.
+// Dubias ranks only in-bank candidates. Require a calibrated majority before
+// using the winner to pass or fail an account.
+func probeAccepted(a *modeltrace.Analysis) bool {
+	return a.Decision == "scored" && a.Probability != nil && *a.Probability > 0.5
+}
+
 func modelProbeVerdict(analysis *modeltrace.Analysis, expected string) string {
 	switch {
 	case expected == "":
 		return ModelProbeVerdictUnknown
-	case !analysis.Accepted:
+	case !probeAccepted(analysis):
 		return ModelProbeVerdictInconclusive
-	case analysis.AcceptedModel == expected, modelProbeNearEquivalent(analysis.AcceptedModel, expected):
+	case analysis.Prediction == expected, modelProbeNearEquivalent(analysis.Prediction, expected):
 		return ModelProbeVerdictPass
 	default:
 		return ModelProbeVerdictFail
 	}
 }
 
-// RunProbe sends cfg.Samples ModelTrace challenges to the account (up to
+// RunProbe sends cfg.Samples Dubias challenges to the account (up to
 // modelProbeSampleConcurrency at once, as upstream does), scores the answers
 // against the fingerprint bank and stores the verdict as a probe event.
 func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, cfg ModelProbeConfig) (*AccountQualityEvent, error) {
@@ -821,7 +823,10 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 	if samples <= 0 {
 		samples = defaultModelProbeSamples
 	}
-	challenges := modeltrace.GenerateChallenges(samples)
+	challenges, err := modeltrace.GenerateChallenges(min(samples, maxModelProbeSamples))
+	if err != nil {
+		return nil, err
+	}
 	detail := modelProbeDetail{ExpectedModel: resolveModelProbeExpected(cfg)}
 
 	runs := make([]AccountProbeRun, len(challenges))
@@ -890,29 +895,43 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 		detail.Error = err.Error()
 	} else {
 		detail.Prediction = analysis.Prediction
-		detail.PredictionProb = analysis.Probability
 		detail.FamilyPrediction = analysis.FamilyPrediction
 		detail.UsedOutputs = analysis.UsedOutputs
-		detail.Accepted = analysis.Accepted
-		detail.AcceptedModel = analysis.AcceptedModel
-		detail.RejectReason = analysis.RejectReason
-		detail.RejectReasonZh = analysis.RejectReasonZh
-		detail.UnknownProbability = analysis.UnknownProbability
-		detail.RunnerUp = analysis.RunnerUp
-		detail.RunnerUpProbability = analysis.RunnerUpProbability
-		detail.RivalDominanceRatio = finiteOrZero(analysis.RivalDominanceRatio)
-		detail.UnknownDominanceRatio = finiteOrZero(analysis.UnknownDominanceRatio)
-		detail.OperatingPoint = analysis.OperatingPoint
-		for i, r := range analysis.Results {
-			if i >= 3 {
-				break
+		detail.OperatingPoint = "dubias/" + analysis.Method
+		detail.Accepted = probeAccepted(analysis)
+		if detail.Accepted {
+			detail.AcceptedModel = analysis.Prediction
+		} else {
+			detail.RejectReason = analysis.Evidence.Reason
+			detail.RejectReasonZh = "没有模型获得过半的库内概率"
+			if analysis.Decision == "not_model" {
+				detail.RejectReasonZh = "数字序列不像模型输出"
+			} else if analysis.UsedOutputs < 3 {
+				detail.RejectReasonZh = "有效样本不足 3 个"
+			} else if analysis.Probability == nil {
+				detail.RejectReasonZh = "没有可用的校准概率"
+			} else {
+				detail.RejectReason = "No model received a majority of the reference probability."
 			}
-			detail.Top = append(detail.Top, modelProbeCandidate{Model: r.Model, Probability: r.Probability})
 		}
-		if detail.ExpectedModel != "" {
-			p, _ := modeltrace.ProbabilityOf(analysis, detail.ExpectedModel)
-			detail.ExpectedProbability = &p
-			event.Score = &p
+		if analysis.Probability != nil {
+			detail.PredictionProb = *analysis.Probability
+		}
+		for i, r := range analysis.Results {
+			if r.Probability == nil {
+				continue
+			}
+			if i < 3 {
+				detail.Top = append(detail.Top, modelProbeCandidate{Model: r.Model, Probability: *r.Probability})
+			}
+			if i == 1 {
+				detail.RunnerUp = r.Model
+				detail.RunnerUpProbability = *r.Probability
+			}
+			if r.Model == detail.ExpectedModel {
+				detail.ExpectedProbability = r.Probability
+				event.Score = r.Probability
+			}
 		}
 		event.Verdict = modelProbeVerdict(analysis, detail.ExpectedModel)
 	}
@@ -954,13 +973,6 @@ func (s *AccountQualityService) saveEvent(ctx context.Context, event *AccountQua
 	saveCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return s.repo.InsertEvent(saveCtx, event)
-}
-
-func finiteOrZero(v float64) float64 {
-	if math.IsInf(v, 0) || math.IsNaN(v) {
-		return 0
-	}
-	return v
 }
 
 func truncateProbeError(msg string) string {

@@ -53,19 +53,19 @@ func TestModelProbeConfig(t *testing.T) {
 }
 
 func TestModelProbeVerdict(t *testing.T) {
-	accepted := &modeltrace.Analysis{Accepted: true, AcceptedModel: "gpt-6-sol", Prediction: "gpt-6-sol"}
+	accepted := &modeltrace.Analysis{Decision: "scored", Probability: new(0.9), Prediction: "gpt-6-sol"}
 	require.Equal(t, ModelProbeVerdictPass, modelProbeVerdict(accepted, "gpt-6-sol"))
 	require.Equal(t, ModelProbeVerdictFail, modelProbeVerdict(accepted, "gpt-5.5"))
 	require.Equal(t, ModelProbeVerdictUnknown, modelProbeVerdict(accepted, ""))
 
-	rejected := &modeltrace.Analysis{Prediction: "gpt-5.5", RejectReason: modeltrace.RejectInsufficientGap}
+	rejected := &modeltrace.Analysis{Prediction: "gpt-5.5", Decision: "partial"}
 	require.Equal(t, ModelProbeVerdictInconclusive, modelProbeVerdict(rejected, "gpt-6-sol"),
 		"a refused attribution must not flag the account")
 }
 
 func TestModelProbeVerdictTreatsSol61AndAstraAsMatching(t *testing.T) {
-	asAstra := &modeltrace.Analysis{Accepted: true, AcceptedModel: "gpt-6-astra"}
-	asSol := &modeltrace.Analysis{Accepted: true, AcceptedModel: "gpt-6.1-sol"}
+	asAstra := &modeltrace.Analysis{Decision: "scored", Probability: new(0.9), Prediction: "gpt-6-astra"}
+	asSol := &modeltrace.Analysis{Decision: "scored", Probability: new(0.9), Prediction: "gpt-6.1-sol"}
 
 	require.Equal(t, ModelProbeVerdictPass, modelProbeVerdict(asAstra, "gpt-6.1-sol"))
 	require.Equal(t, ModelProbeVerdictPass, modelProbeVerdict(asSol, "gpt-6-astra"))

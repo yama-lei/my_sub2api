@@ -324,7 +324,7 @@ const DEFAULT_INTERVAL = 360
 const MIN_INTERVAL = 30
 const MAX_INTERVAL = 7 * 24 * 60
 const DEFAULT_SAMPLES = 3
-const MAX_SAMPLES = 5
+const MAX_SAMPLES = 3
 
 type GuardMode = 'default' | 'off' | 'reroll' | 'failover'
 
@@ -376,7 +376,7 @@ const scopeCount = computed(() => {
   return probeModels.value.length || 1
 })
 const probeIntervalMinutes = ref<number>(readNumber('model_probe_interval_minutes', DEFAULT_INTERVAL))
-const probeSamples = ref<number>(readNumber('model_probe_samples', DEFAULT_SAMPLES))
+const probeSamples = ref<number>(Math.min(MAX_SAMPLES, readNumber('model_probe_samples', DEFAULT_SAMPLES)))
 
 const knownModels = ref<string[]>([])
 const metrics = ref<AccountQualityMetrics | null>(null)
@@ -476,15 +476,15 @@ const topSummary = computed(() => {
 })
 const decisionSummary = computed(() => {
   const d = probeDetail.value
-  const unknown = t('admin.accounts.quality.unknownProbability', { rate: formatRate(d.unknown_probability) })
-  if (d.accepted) return `${t('admin.accounts.quality.acceptedAs', { model: d.accepted_model || d.prediction || '-' })} · ${unknown}`
+  const unknown = d.unknown_probability == null ? '' : ` · ${t('admin.accounts.quality.unknownProbability', { rate: formatRate(d.unknown_probability) })}`
+  if (d.accepted) return `${t('admin.accounts.quality.acceptedAs', { model: d.accepted_model || d.prediction || '-' })}${unknown}`
   // The backend's Chinese reason carries the measured ratios, so prefer it there.
   const reason = locale.value.startsWith('zh') && d.reject_reason_zh
     ? d.reject_reason_zh
     : d.reject_reason
-      ? t(`admin.accounts.quality.rejectReasons.${d.reject_reason}`, d.reject_reason)
+      ? d.unknown_probability == null ? d.reject_reason : t(`admin.accounts.quality.rejectReasons.${d.reject_reason}`, d.reject_reason)
       : '-'
-  return `${t('admin.accounts.quality.rejected')}: ${reason} · ${unknown}`
+  return `${t('admin.accounts.quality.rejected')}: ${reason}${unknown}`
 })
 const probeErrorText = computed(() => {
   if (probeDetail.value.error) return probeDetail.value.error
