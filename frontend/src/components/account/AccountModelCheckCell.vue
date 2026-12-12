@@ -2,7 +2,7 @@
   <div class="flex min-w-[11rem] flex-col gap-1 text-xs leading-4" data-testid="account-model-check">
     <!-- ModelTrace fingerprint -->
     <div class="flex items-center gap-1.5 whitespace-nowrap">
-      <span class="w-[4.5rem] shrink-0 font-medium text-gray-600 dark:text-gray-300">ModelTrace</span>
+      <span class="w-[4.5rem] shrink-0 font-medium text-gray-600 dark:text-gray-300">Dubias</span>
       <template v-if="probe">
         <span class="rounded px-1.5 py-0.5 font-medium" :class="verdictClass(probe.verdict)" :title="probeTitle">
           {{ t(`admin.accounts.quality.verdicts.${probe.verdict}`, probe.verdict) }}
@@ -10,6 +10,18 @@
         <span class="truncate text-gray-500 dark:text-gray-400" :title="probeTitle">{{ probeSummary }}</span>
       </template>
       <span v-else class="text-gray-400 dark:text-dark-500">{{ t('admin.accounts.modelCheck.notRun') }}</span>
+    </div>
+
+    <div v-if="probeDetail.astra_audio" class="flex items-center gap-1.5 whitespace-nowrap" data-testid="astra-audio">
+      <span class="font-medium text-gray-600 dark:text-gray-300">Astra 6.3 Audio</span>
+      <span
+        class="rounded px-1.5 py-0.5 font-medium"
+        :class="probeDetail.astra_audio === 'supported'
+          ? 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200'
+          : probeDetail.astra_audio === 'unsupported'
+            ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'
+            : 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200'"
+      >{{ t(`admin.accounts.quality.astraAudio.${probeDetail.astra_audio}`) }}</span>
     </div>
 
     <!-- IQ: one line per suite, efforts spelled out -->
@@ -109,7 +121,7 @@ const injectSummary = computed(() => {
 
 const actions = computed(() => {
   const list: { key: CheckKey; label: string; title: string }[] = [
-    { key: 'modeltrace', label: 'ModelTrace', title: t('admin.accounts.modelCheck.runModelTrace') }
+    { key: 'modeltrace', label: 'Dubias', title: t('admin.accounts.modelCheck.runModelTrace') }
   ]
   if (isOpenAI.value) list.push({ key: 'iq', label: t('admin.accounts.modelCheck.iq'), title: t('admin.accounts.modelCheck.runIQ') })
   if (injectSupported.value) list.push({ key: 'inject', label: t('admin.accounts.modelCheck.inject'), title: t('admin.accounts.modelCheck.runInject') })

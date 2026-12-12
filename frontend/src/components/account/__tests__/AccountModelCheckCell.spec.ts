@@ -28,6 +28,11 @@ describe('AccountModelCheckCell', () => {
     for (const fn of [runModelProbe, runIQProbe, getIQProbeStatus, runInjectProbe, showError]) fn.mockReset()
   })
 
+  it.each(['supported', 'unsupported', 'inconclusive', 'unknown', 'save_failed'])('shows Astra audio %s independently of attribution', status => {
+    const w = mountCell(null, { latest_probe: { requested_model: 'gpt-6.3-astra', verdict: 'pass', detail: { astra_audio: status } } })
+    expect(w.get('[data-testid="astra-audio"]').text()).toContain('astraAudio.' + status)
+  })
+
   it('offers all three checks on OpenAI API-key accounts', () => {
     const w = mountCell({ id: 7, platform: 'openai', type: 'apikey' })
     for (const k of ['modeltrace', 'iq', 'inject']) expect(w.find(`[data-testid="model-check-run-${k}"]`).exists()).toBe(true)
