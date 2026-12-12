@@ -106,7 +106,8 @@
           <template v-if="step.module === 'modeltrace'">
             <div v-for="(ev, i) in step.events || []" :key="i" class="space-y-1">
               <div class="flex flex-wrap gap-x-4 gap-y-1 text-gray-600 dark:text-gray-300">
-                <span>{{ t('admin.upstreamCheck.job.requested') }}: <b class="font-mono">{{ ev.requested_model || '-' }}</b></span>
+                <span>{{ t('admin.upstreamCheck.job.requested') }}: <b class="font-mono">{{ ev.requested_model || '-' }}
+                <span v-if="ev.detail?.astra_audio" class="block text-xs">GPT-6.3 Astra Audio · {{ t(`admin.accounts.quality.astraAudio.${ev.detail?.astra_audio}`) }}</span></b></span>
                 <span v-if="ev.observed_model">{{ t('admin.upstreamCheck.job.observed') }}: <b class="font-mono">{{ ev.observed_model }}</b></span>
                 <span v-if="ev.detail?.prediction">
                   {{ t('admin.accounts.modelCheck.closest') }}: <b class="font-mono">{{ ev.detail.prediction }}</b> {{ pct(ev.detail.prediction_probability) }}

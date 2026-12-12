@@ -43,7 +43,8 @@
               <td class="whitespace-nowrap px-2 py-1">
                 <span class="rounded px-1.5 py-0.5 font-medium" :class="verdictClass(ev.verdict)">{{ verdictLabel(ev.verdict) }}</span>
               </td>
-              <td class="px-2 py-1">{{ ev.requested_model || '-' }}</td>
+              <td class="px-2 py-1">{{ ev.requested_model || '-' }}
+                <span v-if="detailOf(ev).astra_audio" class="block text-xs">GPT-6.3 Astra Audio · {{ t(`admin.accounts.quality.astraAudio.${detailOf(ev).astra_audio}`) }}</span></td>
               <td class="px-2 py-1">{{ predictionText(ev) }}</td>
               <td class="whitespace-nowrap px-2 py-1 text-right font-mono">{{ samplesText(ev) }}</td>
             </tr>
@@ -88,6 +89,7 @@ const props = defineProps<{ accountId: number; refreshKey?: unknown }>()
 const { t, locale } = useI18n()
 
 interface Detail {
+  astra_audio?: string
   expected_model?: string
   expected_probability?: number
   prediction?: string

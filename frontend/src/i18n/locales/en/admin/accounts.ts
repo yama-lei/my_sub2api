@@ -493,6 +493,7 @@ export default {
         costValue: 'in {input} (cached {cached}) · out {output} (reasoning {reasoning})',
         modelAuto: 'Auto ({model})',
         modelAutoNone: 'Auto (this account has no model to pick)',
+        astraAudio: { supported: 'Supported', unsupported: 'Audio not heard', inconclusive: 'Inconclusive', unknown: 'Probe failed', save_failed: 'Save failed' },
         probeExpectedModel: 'Expected model',
         probeExpectedModelHint: 'Fingerprint the probe must match. Auto uses the probe model when it is in the bank.',
         expectedAuto: 'Auto (same as probe model)',

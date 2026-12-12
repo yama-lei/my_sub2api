@@ -337,6 +337,7 @@ export default {
         costValue: '输入 {input}（缓存 {cached}）· 输出 {output}（推理 {reasoning}）',
         modelAuto: '自动（{model}）',
         modelAutoNone: '自动（该账号暂无可选模型）',
+        astraAudio: { supported: '支持', unsupported: '未检测到音频', inconclusive: '无法确认', unknown: '检测失败', save_failed: '保存失败' },
         probeExpectedModel: '期望模型',
         probeExpectedModelHint: '检测结果必须匹配的指纹。“自动”表示与检测模型相同（需在指纹库中）。',
         expectedAuto: '自动（与检测模型相同）',

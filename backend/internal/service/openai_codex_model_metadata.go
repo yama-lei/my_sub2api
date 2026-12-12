@@ -230,7 +230,8 @@ func groupCodexModelMetadata(
 	publicAlias := upstreamModel != modelID
 	candidates := make([]UpstreamModelMetadata, 0)
 	missingMetadata := false
-	audioInput := true
+	anyAudio := isAstra63(modelID)
+	audioInput := !anyAudio
 	for i := range accounts {
 		account := &accounts[i]
 		if !codexAccountServesPlatformModel(account, platform, modelID) {
@@ -255,7 +256,12 @@ func groupCodexModelMetadata(
 			publicAlias = true
 		}
 		metadata, ok := account.GetUpstreamModelMetadata(lookupModel)
-		audioInput = audioInput && accountCodexModelSupportsAudioInput(account, lookupModel, metadata.InputModalities)
+		supported := accountCodexModelSupportsAudioInput(account, lookupModel, metadata.InputModalities)
+		if anyAudio {
+			audioInput = audioInput || supported
+		} else {
+			audioInput = audioInput && supported
+		}
 		if !ok {
 			if explicitTargetsConflict {
 				return codexModelMetadataOverride{
@@ -291,6 +297,11 @@ func accountCodexModelSupportsAudioInput(account *Account, modelID string, modal
 	}
 	if resolveUpstreamProtocol(account, APIProtocolResponses, modelID, nil) != APIProtocolResponses {
 		return false
+	}
+	if isAstra63(modelID) {
+		if supported, known := account.Extra[AstraAudioExtraKey].(bool); known {
+			return supported
+		}
 	}
 	if len(modalities) > 0 {
 		return stringSliceContains(modalities, "audio")

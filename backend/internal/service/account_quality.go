@@ -229,7 +229,7 @@ func normalizeProbeModelList(raw any) []string {
 func DetectableProbeModels(ids []string) []string {
 	out := make([]string, 0, len(ids))
 	for _, id := range RankProbeModels(ids) {
-		if resolveModelProbeExpected(ModelProbeConfig{Model: id}) != "" {
+		if isAstra63(id) || resolveModelProbeExpected(ModelProbeConfig{Model: id}) != "" {
 			out = append(out, id)
 		}
 	}
@@ -726,6 +726,7 @@ type modelProbeCandidate struct {
 }
 
 type modelProbeDetail struct {
+	AstraAudio          string                   `json:"astra_audio,omitempty"`
 	ExpectedModel       string                   `json:"expected_model,omitempty"`
 	ExpectedProbability *float64                 `json:"expected_probability,omitempty"`
 	Prediction          string                   `json:"prediction,omitempty"`
@@ -914,6 +915,9 @@ func (s *AccountQualityService) RunProbe(ctx context.Context, accountID int64, c
 			event.Score = &p
 		}
 		event.Verdict = modelProbeVerdict(analysis, detail.ExpectedModel)
+	}
+	if isAstra63(cfg.Model) {
+		detail.AstraAudio = s.probeAstraAudio(ctx, accountID, cfg.Model)
 	}
 	event.Detail, _ = json.Marshal(detail)
 	event.CreatedAt = time.Now()

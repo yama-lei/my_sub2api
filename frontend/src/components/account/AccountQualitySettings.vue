@@ -164,6 +164,7 @@
           <span class="text-gray-500 dark:text-gray-400">{{ t('admin.accounts.quality.probeModel') }}</span>
           <span class="break-words text-gray-900 dark:text-white">
             {{ latestProbe.requested_model || '-' }}
+                <span v-if="probeDetail.astra_audio" class="block text-xs">GPT-6.3 Astra Audio · {{ t(`admin.accounts.quality.astraAudio.${probeDetail.astra_audio}`) }}</span>
             <template v-if="latestProbe.observed_model && latestProbe.observed_model !== latestProbe.requested_model">
               ↳ {{ latestProbe.observed_model }}
             </template>
@@ -328,6 +329,7 @@ const MAX_SAMPLES = 5
 type GuardMode = 'default' | 'off' | 'reroll' | 'failover'
 
 interface ProbeDetail {
+  astra_audio?: string
   expected_model?: string
   expected_probability?: number
   prediction?: string

@@ -2056,6 +2056,11 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 	if a.IsQoder() {
 		return capability == "" || capability == OpenAIEndpointCapabilityChatCompletions
 	}
+	if model, audio := strings.CutPrefix(string(capability), audioRoutePrefix); audio {
+		mapped := a.GetMappedModel(model)
+		metadata, _ := a.GetUpstreamModelMetadata(mapped)
+		return a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityResponses) && accountCodexModelSupportsAudioInput(a, mapped, metadata.InputModalities)
+	}
 	if capability == OpenAIEndpointCapabilitySeedance {
 		configured, _ := a.openAIEndpointCapabilitySet()
 		return configured["seedance"] && a.Platform == PlatformOpenAI && a.Type == AccountTypeAPIKey &&
